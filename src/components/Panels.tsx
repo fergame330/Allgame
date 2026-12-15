@@ -8,10 +8,11 @@ import {
   fmtCharge,
   fmtMass,
   PALETTE_GROUPS,
-  PARTICLES,
+  getDef,
 } from "@/game/particles";
 import { clockToParts, formatClock, formatTemp, partsToClock, ScheduledAction, sim, T_CRITICAL } from "@/game/sim";
 import { FieldView, MISSIONS, useGame } from "@/game/store";
+import { parseKind } from "@/game/elements";
 import { Btn } from "./Hud";
 
 function Chip({ id, onClick, locked }: { id: string; onClick: () => void; locked?: boolean }) {
@@ -42,17 +43,20 @@ const RECIPES: { id: string; ingredients: string[] }[] = [
   { id: "p~", ingredients: ["u~", "u~", "d~", "g"] },
   { id: "n~", ingredients: ["u~", "d~", "d~", "g"] },
   { id: "pi+", ingredients: ["u", "d~", "g"] },
-  { id: "deut", ingredients: ["p", "n"] },
-  { id: "trit", ingredients: ["p", "n", "n"] },
-  { id: "H1", ingredients: ["p", "e-"] },
-  { id: "H2", ingredients: ["p", "n", "e-"] },
-  { id: "H3", ingredients: ["p", "n", "n", "e-"] },
-  { id: "H1~", ingredients: ["p~", "e+"] },
+  { id: "Z1A2", ingredients: ["p", "n"] },
+  { id: "Z1A3", ingredients: ["p", "n", "n"] },
+  { id: "Z1A1e1", ingredients: ["p", "e-"] },
+  { id: "Z1A2e1", ingredients: ["p", "n", "e-"] },
+  { id: "Z1A1e1~", ingredients: ["p~", "e+"] },
+  { id: "Z2A4", ingredients: ["Z1A2", "Z1A2"] },
+  { id: "Z6A12", ingredients: ["Z2A4", "Z2A4", "Z2A4"] },
+  { id: "Z8A16", ingredients: ["Z6A12", "Z2A4"] },
 ];
 
 function ParticlesPanel() {
   const setInfoKind = useGame((s) => s.setInfoKind);
   const unlocked = useGame((s) => s.unlocked);
+  const elements = useGame((s) => s.elements);
   return (
     <div className="space-y-3">
       <p className="text-xs text-white/60">
@@ -72,7 +76,8 @@ function ParticlesPanel() {
         <h3 className="mb-1 text-xs font-bold uppercase tracking-wide text-amber-300">Receitas</h3>
         <div className="space-y-1">
           {RECIPES.map((r) => {
-            const known = unlocked.includes(r.id);
+            const pk = parseKind(r.id);
+            const known = unlocked.includes(r.id) || (!!pk && pk.z >= 1 && !!elements[pk.z]?.includes(pk.a));
             const d = def(r.id);
             return (
               <div key={r.id} className="flex items-center gap-2 rounded-xl bg-white/5 p-2">
@@ -547,7 +552,7 @@ function InventoryPanel() {
       </p>
       {entries.length === 0 && <p className="py-6 text-center text-sm text-white/40">Inventário vazio</p>}
       {entries.map(([kind, count]) => {
-        const d = PARTICLES[kind];
+        const d = getDef(kind);
         if (!d) return null;
         return (
           <div key={kind} className="flex items-center gap-2 rounded-xl bg-white/5 p-2">
@@ -573,13 +578,13 @@ function InventoryPanel() {
   );
 }
 
-const CODEX = ["p", "n", "p~", "n~", "deut", "trit", "H1", "H2", "H3", "H1~", "He3", "pi+", "pi-", "pi0", "K+", "K-", "K0", "Lambda", "Delta++", "Delta-", "Sigma+", "Sigma-", "Xi0", "Xi-", "Omega-", "Jpsi", "Upsilon"];
+const CODEX = ["p", "n", "p~", "n~", "pi+", "pi-", "pi0", "K+", "K-", "K0", "Lambda", "Delta++", "Delta-", "Sigma+", "Sigma-", "Xi0", "Xi-", "Omega-", "Jpsi", "Upsilon"];
 
 function DiscoveriesPanel() {
   const missions = useGame((s) => s.missions);
   const unlocked = useGame((s) => s.unlocked);
   const setInfoKind = useGame((s) => s.setInfoKind);
-  const extra = unlocked.filter((k) => !CODEX.includes(k));
+  const extra = unlocked.filter((k) => !CODEX.includes(k) && !parseKind(k));
   return (
     <div className="space-y-3">
       <div>

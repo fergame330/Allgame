@@ -1,13 +1,24 @@
 import {
   antiId,
-  ATOM_BINDING,
   baryonIdFor,
   ColorCharge,
   def,
-  DEUTERON_BINDING,
   mesonIdFor,
-  PARTICLES,
+  getDef,
 } from "./particles";
+import {
+  coulombBarrierT,
+  element,
+  ionId,
+  ionizationMeV,
+  isotope,
+  isotopesOf,
+  halfLife,
+  nucId,
+  parseKind,
+  pickMode,
+  separationThreshold,
+} from "./elements";
 
 export type Vec3 = [number, number, number];
 
@@ -25,6 +36,8 @@ export interface Entity {
   cols?: ColorCharge[];
   /** tempo restante de brilho (efeito visual) */
   flash?: number;
+  /** tempo de vida sorteado (núcleos radioativos) */
+  life?: number;
 }
 
 export interface SimParams {
@@ -66,6 +79,10 @@ export interface SimEvent {
   type: SimEventType;
   kind?: string;
   text: string;
+  /** não mostrar aviso (ainda conta para descobertas) */
+  quiet?: boolean;
+  /** modo de decaimento */
+  mode?: string;
 }
 
 interface StateData {
@@ -110,7 +127,7 @@ function randomDir(): Vec3 {
 }
 
 export function isQuark(kind: string) {
-  const d = PARTICLES[kind];
+  const d = getDef(kind);
   return !!d && (d.category === "quark" || d.category === "antiquark");
 }
 export function isBallistic(kind: string) {
@@ -118,11 +135,11 @@ export function isBallistic(kind: string) {
 }
 /** hádrons, núcleos e átomos: massa vem da força forte, não do Higgs */
 function isComposite(kind: string) {
-  const d = PARTICLES[kind];
+  const d = getDef(kind);
   return !!d && !!(d.quarks || d.nucleons || d.nucleus);
 }
 export function baryonNumber(kind: string): number {
-  const d = PARTICLES[kind];
+  const d = getDef(kind);
   if (!d) return 0;
   switch (d.category) {
     case "baryon":
@@ -141,20 +158,21 @@ export function baryonNumber(kind: string): number {
   }
 }
 const isChargedLepton = (k: string) => /^(e|mu|tau)[+-]$/.test(k);
-/** pode sentir a força nuclear (núcleons e núcleos, sem elétron) */
-function isNuclear(kind: string) {
-  const d = PARTICLES[kind];
-  if (!d) return false;
-  return kind === "p" || kind === "n" || kind === "p~" || kind === "n~" || d.category === "nucleus" || d.category === "antinucleus";
-}
-function hasNeutron(kind: string) {
-  const k = kind.replace("~", "");
-  return k === "n" || !!PARTICLES[k]?.nucleons?.includes("n");
+/** núcleo "nu" (próton, nêutron ou núcleo sem elétrons) */
+function bareNucleus(kind: string) {
+  const pk = parseKind(kind);
+  return pk && pk.k === 0 ? pk : null;
 }
 function constituents(kind: string): string[] {
-  const d = def(kind);
-  if (d.nucleons) return [...d.nucleons];
-  if (d.nucleus) return [...constituents(d.nucleus), d.lepton!];
+  const pk = parseKind(kind);
+  if (pk && !(pk.z === 0 && pk.a === 1) && !(pk.z === 1 && pk.a === 1 && pk.k === 0)) {
+    const t = pk.anti ? "~" : "";
+    return [
+      ...Array(pk.z).fill("p" + t),
+      ...Array(pk.a - pk.z).fill("n" + t),
+      ...Array(pk.k).fill(pk.anti ? "e+" : "e-"),
+    ];
+  }
   return [kind];
 }
 function pionsFor(q: number): string[] {
@@ -162,23 +180,145 @@ function pionsFor(q: number): string[] {
   if (q < 0) return ["pi-", "pi0", "pi0"];
   return ["pi+", "pi-", "pi0"];
 }
-/** fusões nucleares possíveis (abaixo de 2,2 MeV) */
-const FUSIONS: Record<string, string> = {
-  "n+p": "deut",
-  "deut+n": "trit",
-  "n~+p~": "deut~",
-  "deut~+n~": "trit~",
-};
-/** capturas eletrônicas que formam átomos (abaixo de 13,6 eV) */
-const CAPTURES: Record<string, string> = {
-  "e-+p": "H1",
-  "deut+e-": "H2",
-  "e-+trit": "H3",
-  "e++p~": "H1~",
-  "deut~+e+": "H2~",
-  "e++trit~": "H3~",
-};
-const pairKey = (a: string, b: string) => [a, b].sort().join("+");
+/** abaixo disso a força nuclear consegue segurar núcleons (MeV) */
+const NUCLEAR_T = 10;
+/** vidas mais curtas que isso são esticadas para serem visíveis (s de jogo) */
+const MIN_VISIBLE_LIFE = 0.35;
+const MAX_PRODUCTS = 14;
+const SYMBOL_Z: Record<string, number> = {};
+for (let z = 1; z <= 118; z++) {
+  const el = element(z);
+  if (el) SYMBOL_Z[el.s] = z;
+}
+
+/** existe como entidade? (inclui próton e nêutron) */
+function nucleusExists(z: number, a: number) {
+  if (z === 1 && a === 1) return true;
+  if (z === 0 && a === 1) return true;
+  return z >= 1 && !!isotope(z, a);
+}
+
+/** tempo de vida sorteado (decaimento exponencial) para núcleos/átomos */
+function sampleLife(kind: string): number | undefined {
+  const pk = parseKind(kind);
+  if (!pk || pk.z < 1 || (pk.z === 1 && pk.a === 1)) return undefined;
+  const row = isotope(pk.z, pk.a);
+  if (!row) return undefined;
+  const hl = halfLife(row);
+  if (!isFinite(hl)) return undefined;
+  const tau = hl / Math.LN2;
+  return Math.max(MIN_VISIBLE_LIFE, -tau * Math.log(1 - Math.random()));
+}
+
+/** produtos do decaimento de um núcleo/átomo genérico */
+function nuclearDecay(kind: string): { products: string[]; mode: string } | null {
+  const pk = parseKind(kind);
+  if (!pk) return null;
+  const row = isotope(pk.z, pk.a);
+  if (!row) return null;
+  const mode = pickMode(row) ?? "B-";
+  const { anti } = pk;
+  let { z, a } = pk;
+  const out: string[] = [];
+  const L = (k: string) => out.push(anti ? antiId(k) : k);
+  const N = (zz: number, aa: number) => out.push(nucId(zz, aa, anti));
+  let m = mode.replace("EC+B+", "B+");
+  if (m === "EC" && pk.k === 0) m = "B+";
+  if (m === "B+SF" || m === "B-SF") m = "SF";
+  if (m === "B+A") {
+    z -= 3;
+    a -= 4;
+    L("e+");
+    L("nue");
+    N(2, 4);
+  } else if (m === "B-A") {
+    z -= 1;
+    a -= 4;
+    L("e-");
+    L("nue~");
+    N(2, 4);
+  } else if (m === "B+pA") {
+    z -= 4;
+    a -= 5;
+    L("e+");
+    L("nue");
+    N(1, 1);
+    N(2, 4);
+  } else if (m === "SF") {
+    const z1 = Math.round(z * (0.4 + Math.random() * 0.06));
+    const z2 = z - z1;
+    const free = 2 + Math.floor(Math.random() * 2);
+    const near = (zz: number, target: number) => {
+      const isos = isotopesOf(zz);
+      let best: number | null = null;
+      for (const r of isos) if (r[0] <= target && (best === null || Math.abs(r[0] - target) < Math.abs(best - target))) best = r[0];
+      return best;
+    };
+    const a1 = near(z1, Math.round(((a - free) * z1) / z));
+    if (a1 === null) return null;
+    const a2 = near(z2, a - free - a1);
+    if (a2 === null) return null;
+    N(z1, a1);
+    N(z2, a2);
+    for (let i = 0; i < a - a1 - a2; i++) N(0, 1);
+    return { products: out, mode: "SF" };
+  } else {
+    const cluster = /^(\d+)([A-Z][a-z]?)$/.exec(m);
+    if (cluster) {
+      const cz = SYMBOL_Z[cluster[2]];
+      const ca = Number(cluster[1]);
+      z -= cz;
+      a -= ca;
+      N(cz, ca);
+    } else {
+      const steps: Record<string, () => void> = {
+        "B-": () => { z += 1; L("e-"); L("nue~"); },
+        "2B-": () => { z += 2; L("e-"); L("e-"); L("nue~"); L("nue~"); },
+        "B+": () => { z -= 1; L("e+"); L("nue"); },
+        "e+": () => { z -= 1; L("e+"); L("nue"); },
+        "2B+": () => { z -= 2; L("e+"); L("e+"); L("nue"); L("nue"); },
+        EC: () => { z -= 1; L("nue"); },
+        A: () => { z -= 2; a -= 4; N(2, 4); },
+        p: () => { z -= 1; a -= 1; N(1, 1); },
+        "2p": () => { z -= 2; a -= 2; N(1, 1); N(1, 1); },
+        "3p": () => { z -= 3; a -= 3; N(1, 1); N(1, 1); N(1, 1); },
+        n: () => { a -= 1; N(0, 1); },
+        "2n": () => { a -= 2; N(0, 1); N(0, 1); },
+        "3n": () => { a -= 3; N(0, 1); N(0, 1); N(0, 1); },
+        "4n": () => { a -= 4; for (let i = 0; i < 4; i++) N(0, 1); },
+        "B-n": () => { z += 1; a -= 1; L("e-"); L("nue~"); N(0, 1); },
+        "B-2n": () => { z += 1; a -= 2; L("e-"); L("nue~"); N(0, 1); N(0, 1); },
+        "B+p": () => { z -= 2; a -= 1; L("e+"); L("nue"); N(1, 1); },
+        "B-p": () => { a -= 1; L("e-"); L("nue~"); N(1, 1); },
+        "B-d": () => { a -= 2; L("e-"); L("nue~"); N(1, 2); },
+        "B-t": () => { a -= 3; L("e-"); L("nue~"); N(1, 3); },
+      };
+      (steps[m] ?? steps["B-"])();
+    }
+  }
+  // filha: se não existir na tabela, solta nêutrons até chegar num isótopo existente
+  while (a > z && z >= 1 && !nucleusExists(z, a)) {
+    a -= 1;
+    N(0, 1);
+  }
+  if (z < 0 || a < 1 || !nucleusExists(z, a)) {
+    if (z === 0 && a > 0) for (let i = 0; i < a; i++) N(0, 1);
+    else return null;
+  } else {
+    // a filha herda os elétrons possíveis; o resto sai livre
+    const k = Math.min(pk.k - (m === "EC" ? 1 : 0), z);
+    out.unshift(ionId(z, a, Math.max(0, k), anti));
+    for (let i = 0; i < pk.k - (m === "EC" ? 1 : 0) - Math.max(0, k); i++) L("e-");
+  }
+  return { products: out, mode: m };
+}
+
+/** massa nuclear aproximada (u) para valor Q */
+function massU(z: number, a: number) {
+  if (z === 0) return 1.00866491595;
+  if (z === 1 && a === 1) return 1.00782503207;
+  return isotope(z, a)?.[1] ?? z * 1.00782503207 + (a - z) * 1.00866491595;
+}
 /** agitação térmica em escala logarítmica (1 eV ~ parado, 100 MeV ~ intenso) */
 export function agitation(T: number) {
   const x = (Math.log10(Math.max(T, 1e-9)) + 6) / 8;
@@ -213,6 +353,7 @@ export class Simulation {
   private lastSnapshot = -Infinity;
   private recolorTimer = 0;
   private hintTimer = 0;
+  private ionizeTimer = 0;
 
   constructor() {
     this.reset();
@@ -250,7 +391,7 @@ export class Simulation {
 
   load(json: string) {
     const data = JSON.parse(json) as StateData;
-    this.entities = data.entities.filter((e) => PARTICLES[e.kind]);
+    this.entities = data.entities.filter((e) => getDef(e.kind));
     this.clock = data.clock;
     this.nextId = data.nextId;
     this.params = { ...defaultParams(), ...data.params };
@@ -307,6 +448,10 @@ export class Simulation {
       flash: 0.6,
       ...extra,
     };
+    if (e.life === undefined) {
+      const l = sampleLife(kind);
+      if (l !== undefined) e.life = l;
+    }
     if (d.category === "quark" && !e.c) e.c = pick(QUARK_COLORS);
     if (d.category === "antiquark" && !e.c) e.c = pick(ANTI_COLORS);
     if (kind === "g" && !e.c) {
@@ -386,6 +531,75 @@ export class Simulation {
       e.v[1] += d[1] * k;
       e.v[2] += d[2] * k;
     }
+  }
+
+  /** Rajada de nêutrons: captura até `count` nêutrons (processo r/s), parando na linha de gotejamento. */
+  neutronBurst(id: number, count: number): number {
+    const e = this.get(id);
+    if (!e) return 0;
+    const pk = parseKind(e.kind);
+    if (!pk || pk.z < 1) return 0;
+    let a = pk.a;
+    let got = 0;
+    while (got < count && isotope(pk.z, a + 1) && separationThreshold(pk.z, a + 1) > Math.min(this.params.temperature, NUCLEAR_T)) {
+      a++;
+      got++;
+    }
+    if (got === 0) {
+      this.emit({ type: "info", text: `💧 ${def(e.kind).symbol} não segura mais nêutrons (linha de gotejamento) ou está quente demais. Espere um decaimento β⁻.` });
+      return 0;
+    }
+    const kind = ionId(pk.z, a, pk.k, pk.anti);
+    e.kind = kind;
+    e.age = 0;
+    e.life = sampleLife(kind);
+    e.flash = 1;
+    this.bump();
+    this.emit({ type: "formed", kind, text: `☢️ ${got} nêutron${got > 1 ? "s" : ""} capturado${got > 1 ? "s" : ""} → ${def(kind).name}` });
+    return got;
+  }
+
+  /** Acelerador: colide dois núcleos com energia de feixe (ignora a temperatura), evaporando nêutrons. */
+  accelerate(ids: number[]): string | null {
+    const es = ids.map((id) => this.get(id)).filter((x): x is Entity => !!x);
+    if (es.length !== 2) return "Selecione exatamente 2 núcleos/átomos.";
+    const [a, b] = es;
+    const pa = parseKind(a.kind);
+    const pb = parseKind(b.kind);
+    if (!pa || !pb || pa.z + pb.z < 2) return "O acelerador funciona com núcleos (ou átomos).";
+    if (pa.anti !== pb.anti) return "Matéria e antimatéria se aniquilam, não se fundem!";
+    const z = pa.z + pb.z;
+    const A = pa.a + pb.a;
+    let best: { x: number; hl: number } | null = null;
+    for (let x = 0; x <= 5; x++) {
+      const r = isotope(z, A - x);
+      if (!r) continue;
+      const hl = halfLife(r);
+      // fusão "quente" costuma evaporar 3-4 nêutrons; prioriza o produto mais duradouro
+      if (!best || hl > best.hl * 1.5) best = { x, hl };
+    }
+    if (!best) return `Nenhum isótopo de Z = ${z} com massa ${A - 5}–${A} existe: o núcleo composto se desfaz na hora.`;
+    const c: Vec3 = [(a.p[0] + b.p[0]) / 2, (a.p[1] + b.p[1]) / 2, (a.p[2] + b.p[2]) / 2];
+    const anti = pa.anti;
+    const freeE = pa.k + pb.k;
+    this.remove(a.id);
+    this.remove(b.id);
+    const kind = nucId(z, A - best.x, anti);
+    this.spawn(kind, c, [0, 0, 0], { flash: 1.5 });
+    for (let i = 0; i < best.x; i++) {
+      const d = randomDir();
+      this.spawn(anti ? "n~" : "n", [c[0] + d[0] * 0.8, c[1] + d[1] * 0.8, c[2] + d[2] * 0.8], [d[0] * 4, d[1] * 4, d[2] * 4]);
+    }
+    for (let i = 0; i < Math.min(freeE, 10); i++) {
+      const d = randomDir();
+      this.spawn(anti ? "e+" : "e-", [c[0] + d[0] * 1.5, c[1] + d[1] * 1.5, c[2] + d[2] * 1.5], [d[0] * 3, d[1] * 3, d[2] * 3]);
+    }
+    this.emit({
+      type: "formed",
+      kind,
+      text: `⚡ Acelerador: ${def(a.kind).symbol} + ${def(b.kind).symbol} → ${def(kind).name}${best.x ? ` + ${best.x}n` : ""}`,
+    });
+    return null;
   }
 
   collapse() {
@@ -518,6 +732,8 @@ export class Simulation {
     const acc: number[] = new Array(n * 3).fill(0);
     const inv: number[] = es.map((e) => 1 / this.inertia(e));
     const defs = es.map((e) => def(e.kind));
+    const nucs = es.map((e) => bareNucleus(e.kind));
+    const nuclearOn = T < NUCLEAR_T;
 
     for (let i = 0; i < n; i++) {
       const a = es[i];
@@ -534,8 +750,18 @@ export class Simulation {
         if (r2 > 49) continue;
         const r = Math.sqrt(r2) + 1e-6;
         let f = 0; // positivo = atrai
+        // dois núcleos: a temperatura vence a barreira de Coulomb? (tunelamento)
+        const na = nucs[i];
+        const nb = nucs[j];
+        const tunnel =
+          nuclearOn &&
+          !!na &&
+          !!nb &&
+          na.anti === nb.anti &&
+          na.z + nb.z > 0 &&
+          T >= coulombBarrierT(na.z, nb.z);
         // eletromagnetismo
-        if (da.charge !== 0 && db.charge !== 0) {
+        if (da.charge !== 0 && db.charge !== 0 && !(tunnel && r < 3)) {
           f -= (kEM * da.charge * db.charge) / (r2 + 0.08);
         }
         // força forte (tubo de fluxo de cor)
@@ -544,13 +770,17 @@ export class Simulation {
           const fall = r < 2.2 ? 1 : 1 - (r - 2.2) / (STRING_RANGE - 2.2);
           f += sigma * fall;
         }
-        // força nuclear (resíduo da força forte): núcleons com nêutron se atraem
-        if (r < 2.4 && isNuclear(a.kind) && isNuclear(b.kind) && a.kind.endsWith("~") === b.kind.endsWith("~") && (hasNeutron(a.kind) || hasNeutron(b.kind))) {
+        // força nuclear (resíduo da força forte), de curto alcance
+        if (tunnel && r < 2.4 + (da.radius + db.radius) * 0.3) {
           f += 2.4 * this.params.strong;
         }
-        // "pressão quântica": o elétron não cai no núcleo
-        if (r < 1.3 && ((isChargedLepton(a.kind) && baryonNumber(b.kind) !== 0 && !db.nucleus) || (isChargedLepton(b.kind) && baryonNumber(a.kind) !== 0 && !da.nucleus))) {
-          f -= (1.3 - r) * 30;
+        // "pressão quântica": o elétron não cai no núcleo/íon
+        if (isChargedLepton(a.kind) !== isChargedLepton(b.kind) && da.charge * db.charge < 0) {
+          const other = isChargedLepton(a.kind) ? db : da;
+          if (baryonNumber(other.id) !== 0) {
+            const hover = Math.max(1.3, other.radius + 0.4);
+            if (r < hover) f -= (hover - r) * 30;
+          }
         }
         // núcleo duro
         const core = bothColored ? 0.48 : (da.radius + db.radius) * 0.95;
@@ -697,7 +927,7 @@ export class Simulation {
             if (!g) continue;
             const fl = [a, b, c].map((x) => flavorOf(x.kind));
             const kind = baryonIdFor(fl, aAnti);
-            if (!PARTICLES[kind]) continue;
+            if (!getDef(kind)) continue;
             const recolored = new Set([a.c, b.c, c.c]).size < 3;
             [a, b, c, g].forEach((x) => {
               used.add(x.id);
@@ -728,7 +958,7 @@ export class Simulation {
           const g = findGlue(center);
           if (!g) continue;
           const kind = mesonIdFor(q.kind, aq.kind);
-          if (!PARTICLES[kind]) continue;
+          if (!getDef(kind)) continue;
           [a, b, g].forEach((x) => {
             used.add(x.id);
             removed.push(x.id);
@@ -740,69 +970,148 @@ export class Simulation {
       }
     }
 
-    // 3b) núcleos (força nuclear) e átomos (captura do elétron)
+    // 3b) núcleos (força nuclear) e átomos (captura de elétrons)
     const nowEs = this.entities;
-    // dissociação: acima da energia de ligação o núcleo/átomo se desfaz
+    this.hintTimer = Math.max(0, this.hintTimer - h);
+    const hint = (text: string) => {
+      if (this.hintTimer > 0) return;
+      this.hintTimer = 15;
+      this.emit({ type: "info", text });
+    };
+    const spray = (kinds: string[], at: Vec3, base: Vec3, speed = 2.5) => {
+      for (const k of kinds.slice(0, MAX_PRODUCTS)) {
+        const dir = randomDir();
+        const sp = isBallistic(k) ? LIGHT_SPEED : speed;
+        created.push(this.make(k, [at[0] + dir[0] * 0.5, at[1] + dir[1] * 0.5, at[2] + dir[2] * 0.5], [dir[0] * sp + base[0], dir[1] * sp + base[1], dir[2] * sp + base[2]], { flash: 0.6 }));
+      }
+    };
+    // dissociação: acima da energia de ligação, núcleos perdem núcleons e átomos perdem elétrons
+    let ionized = 0;
     for (const e of nowEs) {
-      const d = def(e.kind);
-      if (d.binding === undefined || used.has(e.id) || this.pinned.has(e.id)) continue;
-      if (T <= d.binding) continue;
-      const rate = 0.4 + 1.5 * Math.log10(T / d.binding);
+      if (used.has(e.id) || this.pinned.has(e.id)) continue;
+      const pk = parseKind(e.kind);
+      if (!pk || pk.z < 1 || (pk.z === 1 && pk.a === 1 && pk.k === 0)) continue;
+      const lep = pk.anti ? "e+" : "e-";
+      if (pk.k > 0) {
+        const need = ionizationMeV(pk.z, pk.z - pk.k);
+        if (T <= need) continue;
+        const rate = 0.6 + 2 * Math.log10(T / need);
+        if (Math.random() > rate * h) continue;
+        used.add(e.id);
+        removed.push(e.id);
+        created.push(this.make(ionId(pk.z, pk.a, pk.k - 1, pk.anti), [...e.p], [...e.v], { age: e.age, life: e.life }));
+        spray([lep], e.p, e.v, 3);
+        ionized++;
+        continue;
+      }
+      const thr = separationThreshold(pk.z, pk.a);
+      if (T <= thr) continue;
+      const rate = 0.4 + 1.5 * Math.log10(T / thr);
       if (Math.random() > rate * h) continue;
+      const opts: [number, number, number, number][] = [];
+      if (pk.a - pk.z > 0 && nucleusExists(pk.z, pk.a - 1)) opts.push([pk.z, pk.a - 1, 0, 1]);
+      if (nucleusExists(pk.z - 1, pk.a - 1) || (pk.z - 1 === 0 && pk.a - 1 === 1)) opts.push([pk.z - 1, pk.a - 1, 1, 1]);
+      if (pk.z > 2 && nucleusExists(pk.z - 2, pk.a - 4)) opts.push([pk.z - 2, pk.a - 4, 2, 4]);
+      if (!opts.length) continue;
+      const [rz, ra, ez, ea] = pick(opts);
       used.add(e.id);
       removed.push(e.id);
-      let parts: string[];
-      if (d.nucleus) parts = [d.nucleus, d.lepton!];
-      else {
-        const k = e.kind.replace("~", "");
-        const anti = e.kind.endsWith("~");
-        parts = k === "deut" ? ["p", "n"] : k === "trit" ? ["deut", "n"] : ["deut", "p"];
-        if (anti) parts = parts.map((x) => x + "~");
-      }
-      parts.forEach((k) => {
-        const dir = randomDir();
-        created.push(this.make(k, [e.p[0] + dir[0] * 0.5, e.p[1] + dir[1] * 0.5, e.p[2] + dir[2] * 0.5], [dir[0] * 2.5 + e.v[0], dir[1] * 2.5 + e.v[1], dir[2] * 2.5 + e.v[2]], { flash: 0.6 }));
-      });
+      spray([nucId(rz, ra, pk.anti), nucId(ez, ea, pk.anti)], e.p, e.v);
       this.emit({
         type: "melted",
         kind: e.kind,
-        text: d.nucleus ? `⚡ ${d.name} ionizou (T > 13,6 eV) → ${parts.map((k) => def(k).symbol).join(" + ")}` : `🔥 ${d.name} se desfez (T > ${formatTemp(d.binding)}) → ${parts.map((k) => def(k).symbol).join(" + ")}`,
+        text: `🔥 ${def(e.kind).name} se desfez (T > ${formatTemp(thr)}) → ${def(nucId(rz, ra, pk.anti)).symbol} + ${def(nucId(ez, ea, pk.anti)).symbol}`,
       });
     }
-    // fusão nuclear e captura eletrônica
-    this.hintTimer = Math.max(0, this.hintTimer - h);
+    if (ionized) {
+      this.ionizeTimer -= h;
+      if (this.ionizeTimer <= 0) {
+        this.ionizeTimer = 4;
+        this.emit({ type: "melted", text: `⚡ Elétrons arrancados: a temperatura passou da energia de ionização` });
+      }
+    }
+
+    // fusão nuclear, captura de nêutrons e captura de elétrons
     for (let i = 0; i < nowEs.length; i++) {
       const a = nowEs[i];
       if (used.has(a.id)) continue;
+      const pa = parseKind(a.kind);
+      const la = isChargedLepton(a.kind);
+      if (!pa && !la) continue;
       for (let j = i + 1; j < nowEs.length; j++) {
         const b = nowEs[j];
         if (used.has(b.id) || used.has(a.id)) continue;
-        const key = pairKey(a.kind, b.kind);
-        const fusion = FUSIONS[key];
-        const capture = CAPTURES[key];
-        if (!fusion && !capture) continue;
+        const pb = parseKind(b.kind);
+        const lb = isChargedLepton(b.kind);
+        if (!pb && !lb) continue;
         const da = def(a.kind);
         const db = def(b.kind);
-        const reach = fusion ? (da.radius + db.radius) * 1.12 : 1.5;
-        if (dist(a.p, b.p) > reach) continue;
-        const need = fusion ? DEUTERON_BINDING : ATOM_BINDING;
-        if (T > need) {
-          if (this.hintTimer <= 0) {
-            this.hintTimer = 20;
-            this.emit({
-              type: "info",
-              text: fusion
-                ? `🌡️ Quente demais para formar ${def(fusion).name}: a força nuclear só segura abaixo de ${formatTemp(need)}. Resfrie na aba Campos.`
-                : `🌡️ Quente demais para o elétron ficar preso: átomos só se formam abaixo de 13,6 eV. Resfrie na aba Campos.`,
-            });
+        // --- captura de elétron (forma íons e átomos) ---
+        if ((la && pb) || (lb && pa)) {
+          const ion = (la ? pb : pa)!;
+          const ent = la ? b : a;
+          const lep = la ? a : b;
+          if (ion.z < 1) continue;
+          if (lep.kind !== (ion.anti ? "e+" : "e-")) continue;
+          if (ion.k >= ion.z) continue;
+          const reach = Math.max(1.5, def(ent.kind).radius + 0.6);
+          if (dist(a.p, b.p) > reach) continue;
+          const qNew = ion.z - (ion.k + 1);
+          const need = ionizationMeV(ion.z, qNew);
+          if (T > need) {
+            hint(`🌡️ Quente demais para o ${ion.anti ? "pósitron" : "elétron"} ficar preso em ${element(ion.z)?.s}: precisa de menos de ${formatTemp(need)}. Resfrie na aba Campos.`);
+            continue;
           }
+          const kind = ionId(ion.z, ion.a, ion.k + 1, ion.anti);
+          used.add(a.id);
+          used.add(b.id);
+          removed.push(a.id, b.id);
+          created.push(this.make(kind, [...ent.p], [...ent.v], { flash: 1, age: ent.age, life: ent.life }));
+          const neutral = qNew === 0;
+          this.emit({
+            type: "formed",
+            kind,
+            quiet: !neutral,
+            text: neutral
+              ? `✨ Átomo de ${def(kind).name} formado! ${ion.z === 1 ? `O ${ion.anti ? "pósitron" : "elétron"} virou uma nuvem de probabilidade` : "Todos os elétrons estão em seus orbitais"} (+γ de ${(need * 1e6).toFixed(1)} eV)`
+              : `${def(kind).name}`,
+          });
           continue;
         }
-        const kind = (fusion ?? capture)!;
+        if (!pa || !pb || pa.anti !== pb.anti) continue;
+        // --- fusão / captura de nêutron ---
+        const bothBare = pa.k === 0 && pb.k === 0;
+        const neutronCapture = (pa.z === 0 && pb.z >= 1) || (pb.z === 0 && pa.z >= 1);
+        if (!bothBare && !neutronCapture) continue;
+        if (pa.z === 0 && pb.z === 0) continue;
+        const reach = (da.radius + db.radius) * 1.12;
+        if (dist(a.p, b.p) > reach) continue;
+        const anti = pa.anti;
+        const kElectrons = pa.k + pb.k;
+        let z = pa.z + pb.z;
+        const A = pa.a + pb.a;
+        const extra: string[] = [];
+        const pp = pa.z === 1 && pb.z === 1 && pa.a === 1 && pb.a === 1;
+        if (pp) {
+          // fusão próton-próton: um próton vira nêutron (força fraca)
+          z = 1;
+          extra.push(anti ? "e-" : "e+", anti ? "nue~" : "nue");
+        }
+        if (!nucleusExists(z, A)) continue;
+        const barrier = coulombBarrierT(pa.z, pb.z);
+        if (T < barrier) {
+          hint(`🧱 Barreira de Coulomb: ${da.symbol} e ${db.symbol} se repelem. Para fundir precisa de ≥ ${formatTemp(barrier)}.`);
+          continue;
+        }
+        const thr = Math.min(separationThreshold(z, A), NUCLEAR_T);
+        if (T > thr && !pp) {
+          hint(`🌡️ Quente demais: ${def(nucId(z, A, anti)).name} se desfaria acima de ${formatTemp(thr)}.`);
+          continue;
+        }
+        const kind = ionId(z, A, Math.min(kElectrons, z), anti);
         used.add(a.id);
         used.add(b.id);
         removed.push(a.id, b.id);
-        const heavier = da.mass >= db.mass ? a : b;
         const ma = da.mass;
         const mb = db.mass;
         const v: Vec3 = [
@@ -810,17 +1119,14 @@ export class Simulation {
           (a.v[1] * ma + b.v[1] * mb) / (ma + mb),
           (a.v[2] * ma + b.v[2] * mb) / (ma + mb),
         ];
-        const age = def(kind).life !== undefined ? (def(heavier.kind).life !== undefined ? heavier.age : 0) : 0;
-        created.push(this.make(kind, [...heavier.p], v, { flash: 1.2, age }));
-        // energia de ligação liberada como fóton
-        const dir = randomDir();
-        created.push(this.make("photon", [...heavier.p], [dir[0] * LIGHT_SPEED, dir[1] * LIGHT_SPEED, dir[2] * LIGHT_SPEED]));
+        const heavier = ma >= mb ? a : b;
+        created.push(this.make(kind, [...heavier.p], v, { flash: 1.2 }));
+        spray([...extra, "photon"], heavier.p, v);
+        const Q = (massU(pa.z, pa.a) + massU(pb.z, pb.a) - massU(z, A)) * 931.494;
         this.emit({
           type: "formed",
           kind,
-          text: fusion
-            ? `✨ ${def(kind).name} formado! (${da.symbol} + ${db.symbol} → +γ de ${kind.startsWith("deut") ? "2,2" : "6,3"} MeV)`
-            : `✨ ${def(kind).name} formado! O ${def(kind).lepton === "e+" ? "pósitron" : "elétron"} virou uma nuvem de probabilidade (+γ de 13,6 eV)`,
+          text: `✨ ${def(kind).name} formado! (${da.symbol} + ${db.symbol}${neutronCapture ? ", captura de nêutron" : ""}, libera ${Q.toFixed(2)} MeV)`,
         });
       }
     }
@@ -866,6 +1172,7 @@ export class Simulation {
             else products.push("photon", "photon");
           }
           products.push(...leftA, ...B);
+          if (products.length > MAX_PRODUCTS) products = products.slice(0, MAX_PRODUCTS);
         } else if (leptonic) {
           products = [(da.nucleus ?? db.nucleus)!, "photon", "photon"];
         } else {
@@ -897,6 +1204,10 @@ export class Simulation {
   private make(kind: string, p: Vec3, v: Vec3, extra?: Partial<Entity>): Entity {
     const d = def(kind);
     const e: Entity = { id: this.nextId++, kind, p, v, age: 0, flash: 0.6, ...extra };
+    if (e.life === undefined) {
+      const l = sampleLife(kind);
+      if (l !== undefined) e.life = l;
+    }
     if (d.category === "quark" && !e.c) e.c = pick(QUARK_COLORS);
     if (d.category === "antiquark" && !e.c) e.c = pick(ANTI_COLORS);
     if (kind === "g" && !e.c) {
@@ -923,11 +1234,37 @@ export class Simulation {
       for (const e of this.entities) {
         if (pass === 0) e.age += dt;
         const d = def(e.kind);
-        if (d.life === undefined || e.age < d.life) continue;
+        const life = e.life ?? d.life;
+        if (life === undefined || e.age < life) continue;
         if (this.pinned.has(e.id)) continue;
+        const over = e.age - life;
+        if (e.life !== undefined) {
+          // núcleo/átomo genérico: decaimento pelos dados reais
+          const res = nuclearDecay(e.kind);
+          if (!res) {
+            e.life = undefined;
+            continue;
+          }
+          removed.add(e.id);
+          res.products.slice(0, MAX_PRODUCTS).forEach((k, idx) => {
+            const dir = randomDir();
+            const sp = idx === 0 ? 0.6 : isBallistic(k) ? LIGHT_SPEED : 3;
+            const child = this.make(k, idx === 0 ? [...e.p] : [e.p[0] + dir[0] * 0.5, e.p[1] + dir[1] * 0.5, e.p[2] + dir[2] * 0.5], [dir[0] * sp + e.v[0], dir[1] * sp + e.v[1], dir[2] * sp + e.v[2]], { flash: 0.8 });
+            if (child.life !== undefined) child.age = Math.min(over, child.life);
+            created.push(child);
+          });
+          this.emit({
+            type: "decayed",
+            kind: e.kind,
+            mode: res.mode,
+            text: `☢️ ${d.symbol} decaiu (${res.mode}) → ${res.products.slice(0, 6).map((k) => def(k).symbol).join(" + ")}${res.products.length > 6 ? " …" : ""}`,
+          });
+          // a filha também é uma descoberta
+          this.emit({ type: "formed", kind: res.products[0], quiet: true, text: "" });
+          continue;
+        }
         removed.add(e.id);
         if (!d.decay) continue; // fóton / neutrino escapa
-        const over = e.age - d.life;
         d.decay.forEach((k) => {
           const dir = randomDir();
           const sp = isBallistic(k) ? LIGHT_SPEED : 2.5;

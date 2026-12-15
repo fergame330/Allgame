@@ -1,4 +1,16 @@
 // Catálogo de partículas do v1.0-alpha.
+import {
+  element,
+  formatHalfLife,
+  halfLife,
+  ionizationMeV,
+  isotope,
+  NAMES_PT,
+  nucId,
+  parseKind,
+  separationThreshold,
+  sup,
+} from "./elements";
 // Valores físicos reais (massa em MeV/c², carga em unidades de e).
 // Tempos de vida "no jogo" são escalados para serem observáveis.
 
@@ -65,6 +77,10 @@ export interface ParticleDef {
   binding?: number;
   /** texto do rótulo 3D, se diferente do símbolo */
   label?: string;
+  /** número atômico, de massa e de elétrons (núcleos/átomos) */
+  z?: number;
+  a?: number;
+  k?: number;
   description: string;
   role: string;
   fields: FieldId[];
@@ -557,138 +573,100 @@ for (let i = 0; i < HAD.length; i++)
 for (const a of HAD) for (const b of HAD) ensureMeson(a, b + "~");
 
 
-// ---------- Núcleos e átomos: hidrogênio e isótopos ----------
-const YEAR = 365.25 * 86400;
-const TRITIUM_HALF_LIFE = 12.32 * YEAR;
-export const ATOM_BINDING = 13.6e-6; // MeV (13,6 eV)
-export const DEUTERON_BINDING = 2.224; // MeV
-
-interface NucInfo {
-  id: string;
-  name: string;
-  aname: string;
-  symbol: string;
-  asymbol: string;
-  nucleons: string[];
-  mass: number;
-  charge: number;
-  binding?: number;
-  life?: number;
-  realLife?: string;
-  decay?: string[];
-  description: string;
-  role: string;
+// ---------- Núcleos, íons e átomos (gerados sob demanda a partir dos dados reais) ----------
+function nucleusName(z: number, a: number, anti: boolean): { name: string; symbol: string } {
+  const el = element(z)!;
+  const iso = `${NAMES_PT[z]}-${a}`;
+  let name = `Núcleo de ${iso}`;
+  if (z === 1 && a === 2) name = "Dêuteron (núcleo do deutério)";
+  if (z === 1 && a === 3) name = "Tríton (núcleo do trítio)";
+  if (z === 2 && a === 3) name = "Hélion (núcleo de hélio-3)";
+  if (z === 2 && a === 4) name = "Partícula alfa (núcleo de hélio-4)";
+  const symbol = `${sup(a)}${el.s}${anti ? "̄" : ""}${sup(z)}${anti ? "⁻" : "⁺"}`;
+  return { name: anti ? `Anti${name.charAt(0).toLowerCase()}${name.slice(1)}` : name, symbol };
 }
 
-const NUCLEI: NucInfo[] = [
-  {
-    id: "deut",
-    name: "Dêuteron (íon D⁺)",
-    aname: "Antidêuteron",
-    symbol: "²H⁺",
-    asymbol: "²H̄⁻",
-    nucleons: ["p", "n"],
-    mass: 1875.613,
-    charge: 1,
-    binding: DEUTERON_BINDING,
-    description: "Núcleo do deutério: 1 próton + 1 nêutron unidos pela força nuclear (o 'resto' da força forte). Energia de ligação: 2,2 MeV.",
-    role: "Primeiro degrau da nucleossíntese. Dentro dele o nêutron fica estável e não decai.",
-  },
-  {
-    id: "trit",
-    name: "Tríton (íon T⁺)",
-    aname: "Antitríton",
-    symbol: "³H⁺",
-    asymbol: "³H̄⁻",
-    nucleons: ["p", "n", "n"],
-    mass: 2808.921,
-    charge: 1,
-    binding: 6.257,
-    life: TRITIUM_HALF_LIFE,
-    realLife: "meia-vida 12,32 anos",
-    decay: ["He3", "e-", "nue~"],
-    description: "Núcleo do trítio: 1 próton + 2 nêutrons. Radioativo: um nêutron vira próton (decaimento beta).",
-    role: "Decai em hélio-3. Avance o tempo em anos para ver!",
-  },
-  {
-    id: "He3",
-    name: "Hélio-3 (núcleo)",
-    aname: "Anti-hélio-3",
-    symbol: "³He²⁺",
-    asymbol: "³H̄e²⁻",
-    nucleons: ["p", "p", "n"],
-    mass: 2808.391,
-    charge: 2,
-    binding: 7.718,
-    description: "Núcleo de hélio com 2 prótons e 1 nêutron. Aqui só aparece como produto do decaimento do trítio.",
-    role: "O primeiro passo para os elementos (próxima versão).",
-  },
-];
-
-for (const nu of NUCLEI) {
-  for (const anti of [false, true]) {
-    add({
-      id: anti ? nu.id + "~" : nu.id,
-      name: anti ? nu.aname : nu.name,
-      symbol: anti ? nu.asymbol : nu.symbol,
+function synthesize(kind: string): ParticleDef | undefined {
+  const pk = parseKind(kind);
+  if (!pk || pk.z < 1 || (pk.z === 1 && pk.a === 1 && pk.k === 0)) return undefined;
+  const row = isotope(pk.z, pk.a);
+  if (!row || pk.k > pk.z) return undefined;
+  const { z, a, k, anti } = pk;
+  const el = element(z)!;
+  const hl = halfLife(row);
+  const nucleons = [...Array(z).fill(anti ? "p~" : "p"), ...Array(a - z).fill(anti ? "n~" : "n")];
+  const nucR = 0.42 + 0.24 * Math.cbrt(a);
+  const lifeInfo = isFinite(hl)
+    ? { life: hl, realLife: `meia-vida ${formatHalfLife(hl)}` }
+    : { life: undefined, realLife: "estável" };
+  if (k === 0) {
+    const { name, symbol } = nucleusName(z, a, anti);
+    return {
+      id: kind,
+      name,
+      symbol,
       category: anti ? "antinucleus" : "nucleus",
-      mass: nu.mass,
-      charge: anti ? -nu.charge : nu.charge,
-      spin: nu.id === "deut" ? "1" : "1/2",
-      colored: false,
-      color: anti ? "#c770ff" : "#ff7a5d",
-      radius: 0.55 + nu.nucleons.length * 0.12,
-      life: nu.life,
-      realLife: nu.realLife,
-      decay: nu.decay ? (anti ? nu.decay.map(antiId) : nu.decay) : undefined,
-      nucleons: anti ? nu.nucleons.map((x) => x + "~") : nu.nucleons,
-      binding: nu.binding,
-      description: nu.description,
-      role: nu.role,
-      fields: ["strong", "em", "weak"],
-      fundamental: false,
-    });
-  }
-}
-
-const ATOMS: { id: string; name: string; aname: string; symbol: string; asymbol: string; nucleus: string; extra: string; mass: number }[] = [
-  { id: "H1", name: "Hidrogênio (prótio)", aname: "Anti-hidrogênio", symbol: "¹H", asymbol: "¹H̄", nucleus: "p", extra: "O átomo mais simples e abundante do universo.", mass: 938.783 },
-  { id: "H2", name: "Deutério", aname: "Antideutério", symbol: "²H (D)", asymbol: "²H̄", nucleus: "deut", extra: "Hidrogênio 'pesado': forma a água pesada.", mass: 1876.124 },
-  { id: "H3", name: "Trítio", aname: "Antitrítio", symbol: "³H (T)", asymbol: "³H̄", nucleus: "trit", extra: "Hidrogênio radioativo, meia-vida de 12,32 anos.", mass: 2809.432 },
-];
-
-for (const a of ATOMS) {
-  const nd = defs[a.nucleus];
-  for (const anti of [false, true]) {
-    add({
-      id: anti ? a.id + "~" : a.id,
-      name: anti ? a.aname : a.name,
-      symbol: anti ? a.asymbol : a.symbol,
-      category: anti ? "antiatom" : "atom",
-      mass: a.mass,
-      charge: 0,
+      mass: (row[1] - z * 0.000548579909) * 931.49410242,
+      charge: anti ? -z : z,
       spin: "—",
       colored: false,
-      color: anti ? "#ff7ad9" : "#7cf9ff",
-      radius: 1.05,
-      life: nd.life,
-      realLife: nd.realLife,
-      decay: nd.decay ? (anti ? [...nd.decay, "e-"].map(antiId) : [...nd.decay, "e-"]) : undefined,
-      nucleus: anti ? a.nucleus + "~" : a.nucleus,
-      lepton: anti ? "e+" : "e-",
-      binding: ATOM_BINDING,
-      description: `${anti ? "Antinúcleo + pósitron" : "Núcleo + elétron"}. O ${anti ? "pósitron" : "elétron"} não orbita como um planeta: ele é uma NUVEM DE PROBABILIDADE (orbital 1s), mais densa perto do núcleo. ${a.extra} (Na escala real a nuvem é ~50.000× maior que o núcleo.)`,
-      role: "Energia de ionização: 13,6 eV. Acima dessa temperatura o elétron escapa e sobra o íon.",
-      fields: ["em", "weak"],
+      color: anti ? "#c770ff" : "#ff7a5d",
+      radius: nucR,
+      ...lifeInfo,
+      nucleons,
+      binding: separationThreshold(z, a),
+      z,
+      a,
+      k: 0,
+      description: `${z} próton${z > 1 ? "s" : ""} + ${a - z} nêutron${a - z !== 1 ? "s" : ""} unidos pela força nuclear. Sem elétrons: é um íon totalmente ionizado (${el.s}${sup(z)}⁺).`,
+      role: isFinite(hl) ? "Radioativo: veja o modo de decaimento." : "Núcleo estável.",
+      fields: ["strong", "em", "weak"],
       fundamental: false,
-    });
+    };
   }
+  const q = z - k;
+  const atomR = Math.max(1.05, Math.min(2.6, 0.75 + (el.ar ?? 150) / 130)) * (q > 0 ? Math.max(0.6, 1 - q / (z + 1)) : 1);
+  const isoName = z === 1 ? (a === 1 ? "Hidrogênio (prótio)" : a === 2 ? "Deutério" : a === 3 ? "Trítio" : `Hidrogênio-${a}`) : `${NAMES_PT[z]}-${a}`;
+  const chargeSup = q === 0 ? "" : `${q > 1 ? sup(q) : ""}${(q > 0) !== anti ? "⁺" : "⁻"}`;
+  const name = (anti ? "Anti-" + isoName.charAt(0).toLowerCase() + isoName.slice(1) : isoName) + (q === 0 ? "" : ` (íon ${el.s}${chargeSup})`);
+  return {
+    id: kind,
+    name,
+    symbol: `${sup(a)}${el.s}${anti ? "̄" : ""}${chargeSup}`,
+    category: anti ? "antiatom" : "atom",
+    mass: row[1] * 931.49410242,
+    charge: anti ? -q : q,
+    spin: "—",
+    colored: false,
+    color: anti ? "#ff7ad9" : (el.col ?? "#7cf9ff"),
+    radius: atomR,
+    ...lifeInfo,
+    nucleus: nucId(z, a, anti),
+    lepton: anti ? "e+" : "e-",
+    binding: ionizationMeV(z, q),
+    z,
+    a,
+    k,
+    description: `Núcleo com ${z} próton${z > 1 ? "s" : ""} e ${a - z} nêutron${a - z !== 1 ? "s" : ""}, cercado por ${k} ${anti ? "pósitron" : "elétron"}${k > 1 ? "s" : ""} em nuvens de probabilidade (orbitais). ${q === 0 ? "Átomo neutro." : `Faltam ${q} ${anti ? "pósitron" : "elétron"}${q > 1 ? "s" : ""}: é um íon.`}`,
+    role: `Para tirar o próximo elétron: ${(ionizationMeV(z, q) * 1e6).toFixed(1)} eV.`,
+    fields: ["em", "weak"],
+    fundamental: false,
+  };
+}
+
+/** Busca a definição (inclusive núcleos/átomos gerados sob demanda). */
+export function getDef(id: string): ParticleDef | undefined {
+  const d = defs[id];
+  if (d) return d;
+  const s = synthesize(id);
+  if (s) defs[id] = s;
+  return s;
 }
 
 export const PARTICLES = defs;
 
 export function def(id: string): ParticleDef {
-  const d = defs[id];
+  const d = getDef(id);
   if (!d) throw new Error("Partícula desconhecida: " + id);
   return d;
 }

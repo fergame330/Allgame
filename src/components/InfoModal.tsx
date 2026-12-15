@@ -1,6 +1,6 @@
 "use client";
 
-import { antiId, CATEGORY_NAME, def, FIELD_INFO, fmtCharge, fmtMass, PARTICLES } from "@/game/particles";
+import { antiId, CATEGORY_NAME, def, FIELD_INFO, fmtCharge, fmtMass, getDef } from "@/game/particles";
 import { formatTemp } from "@/game/sim";
 import { sim } from "@/game/sim";
 import { useGame } from "@/game/store";
@@ -22,10 +22,10 @@ export function InfoModal() {
   const setTool = useGame((s) => s.setTool);
   const setFieldView = useGame((s) => s.setFieldView);
   const setPanel = useGame((s) => s.setPanel);
-  if (!kind || !PARTICLES[kind]) return null;
+  if (!kind || !getDef(kind)) return null;
   const d = def(kind);
   const anti = antiId(kind);
-  const hasAnti = anti !== kind && PARTICLES[anti];
+  const hasAnti = anti !== kind && getDef(anti);
   const close = () => setInfoKind(null);
 
   return (

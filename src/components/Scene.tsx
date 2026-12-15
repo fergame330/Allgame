@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { COLOR_HEX, ColorCharge, def } from "@/game/particles";
 import { CHAMBER_RADIUS, isBallistic, sim, T_CRITICAL, Vec3 } from "@/game/sim";
 import { SPEEDS, useGame } from "@/game/store";
+import { shellCounts } from "@/game/elements";
 
 const sphereGeo = new THREE.SphereGeometry(1, 22, 16);
 const lowSphereGeo = new THREE.SphereGeometry(1, 12, 8);
@@ -35,25 +36,181 @@ function resampleCloud(count: number) {
   cloudGeo.attributes.position.needsUpdate = true;
 }
 
+/** Camadas eletrônicas externas (n ≥ 2): cascas de pontos de raio ~1. */
+function makeShellGeo(count: number) {
+  const pos = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const g = (Math.random() + Math.random() + Math.random() - 1.5) * 0.28;
+    const r = 1 + g;
+    const z = Math.random() * 2 - 1;
+    const t = Math.random() * Math.PI * 2;
+    const q = Math.sqrt(1 - z * z);
+    pos[i * 3] = r * q * Math.cos(t);
+    pos[i * 3 + 1] = r * q * Math.sin(t);
+    pos[i * 3 + 2] = r * z;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  return geo;
+}
+const SHELL_GEOS = [makeShellGeo(110), makeShellGeo(260), makeShellGeo(460)];
+function shellGeoFor(electrons: number) {
+  return SHELL_GEOS[electrons <= 2 ? 0 : electrons <= 8 ? 1 : 2];
+}
+function atomNucleusRadius(a: number) {
+  return 0.19 + 0.07 * (Math.cbrt(a) - 1);
+}
+
 const CLUSTER_OFFSETS: [number, number, number][][] = [
   [[0, 0, 0]],
   [[-0.21, 0, 0], [0.21, 0, 0]],
   [[-0.21, -0.12, 0], [0.21, -0.12, 0], [0, 0.23, 0.05]],
 ];
 
-function NucleonCluster({ nucleons, scale = 1 }: { nucleons: string[]; scale?: number }) {
-  const offs = CLUSTER_OFFSETS[Math.min(nucleons.length, 3) - 1];
+/** Empacotamento determinístico de n esferas numa bola (espiral de Fibonacci). */
+const packCache = new Map<number, [number, number, number][]>();
+function packFor(n: number): [number, number, number][] {
+  if (n <= 3) return CLUSTER_OFFSETS[n - 1];
+  const hit = packCache.get(n);
+  if (hit) return hit;
+  const R = 0.25 * Math.cbrt(n) * 0.98;
+  const out: [number, number, number][] = [];
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) {
+    const rr = R * Math.cbrt((i + 0.5) / n);
+    const y = 1 - (2 * (i + 0.5)) / n;
+    const s = Math.sqrt(1 - y * y);
+    const t = golden * i * 7.3;
+    out.push([rr * s * Math.cos(t), rr * y, rr * s * Math.sin(t)]);
+  }
+  packCache.set(n, out);
+  return out;
+}
+function clusterRadius(n: number) {
+  return n <= 1 ? 0.25 : n <= 3 ? 0.48 : 0.25 * Math.cbrt(n) * 0.98 + 0.25;
+}
+const tmpMat = new THREE.Matrix4();
+function fillInstances(mesh: THREE.InstancedMesh | null, pos: [number, number, number][], idx: number[]) {
+  if (!mesh) return;
+  idx.forEach((p, i) => {
+    const [x, y, z] = pos[p];
+    tmpMat.makeScale(0.25, 0.25, 0.25).setPosition(x, y, z);
+    mesh.setMatrixAt(i, tmpMat);
+  });
+  mesh.count = idx.length;
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+}
+
+/** Núcleo: prótons e nêutrons empacotados. `radius` = raio externo desejado. */
+function NucleonCluster({ nucleons, radius }: { nucleons: string[]; radius: number }) {
+  const n = nucleons.length;
+  const scale = radius / clusterRadius(n);
+  if (n <= 3) {
+    const offs = packFor(n);
+    return (
+      <group scale={scale}>
+        {nucleons.map((k, i) => {
+          const c = def(k).color;
+          return (
+            <mesh key={i} geometry={sphereGeo} position={offs[i]} scale={0.25}>
+              <meshStandardMaterial color={c} emissive={c} emissiveIntensity={0.35} roughness={0.4} />
+            </mesh>
+          );
+        })}
+      </group>
+    );
+  }
+  return <BigCluster nucleons={nucleons} scale={scale} />;
+}
+
+/** distribui prótons entre os nêutrons de forma uniforme (determinística) */
+const splitCache = new Map<string, { pos: [number, number, number][]; idx: number[][] }>();
+function splitFor(n: number, nA: number) {
+  const key = `${n}:${nA}`;
+  const hit = splitCache.get(key);
+  if (hit) return hit;
+  const a: number[] = [];
+  const b: number[] = [];
+  let acc = 0;
+  for (let i = 0; i < n; i++) {
+    acc += nA / n;
+    if (acc >= 1 - 1e-9 && a.length < nA) {
+      a.push(i);
+      acc -= 1;
+    } else b.push(i);
+  }
+  while (a.length < nA) a.push(b.pop()!);
+  const out = { pos: packFor(n), idx: [a, b] };
+  splitCache.set(key, out);
+  return out;
+}
+
+function BigCluster({ nucleons, scale }: { nucleons: string[]; scale: number }) {
+  const n = nucleons.length;
+  const types = [...new Set(nucleons)];
+  const groups = splitFor(n, nucleons.filter((k) => k === types[0]).length);
   return (
     <group scale={scale}>
-      {nucleons.map((n, i) => {
-        const c = def(n).color;
+      {types.map((k, ti) => {
+        const c = def(k).color;
+        const idx = groups.idx[ti] ?? [];
         return (
-          <mesh key={i} geometry={sphereGeo} position={offs[i]} scale={0.25}>
-            <meshStandardMaterial color={c} emissive={c} emissiveIntensity={0.35} roughness={0.4} />
-          </mesh>
+          <instancedMesh
+            key={k + idx.length}
+            args={[lowSphereGeo, undefined, Math.max(1, idx.length)]}
+            ref={(m) => fillInstances(m, groups.pos, idx)}
+          >
+            <meshStandardMaterial color={c} emissive={c} emissiveIntensity={0.3} roughness={0.45} />
+          </instancedMesh>
         );
       })}
     </group>
+  );
+}
+
+/** Nuvens eletrônicas por camada (K, L, M, …) com a ocupação real. */
+function ElectronShells({ z, k, r, color }: { z: number; k: number; r: number; color: string }) {
+  const shells = useMemo(() => shellCounts(z, k), [z, k]);
+  let last = 0;
+  shells.forEach((c, i) => {
+    if (c > 0) last = i + 1;
+  });
+  if (last <= 1) {
+    // só a camada K: a nuvem 1s "viva" (reamostrada a cada quadro)
+    const sc = last === 0 ? 1 : Math.min(1, r / 1.6);
+    return (
+      <points geometry={cloudGeo} scale={sc}>
+        <pointsMaterial color={color} size={0.055} transparent opacity={0.75} depthWrite={false} blending={THREE.AdditiveBlending} />
+      </points>
+    );
+  }
+  return (
+    <>
+      {shells.map((c, i) => {
+        if (c === 0) return null;
+        const n = i + 1;
+        const R = r * 0.92 * Math.pow(n / last, 1.15);
+        const full = 2 * n * n;
+        const op = 0.25 + 0.55 * Math.min(1, c / Math.min(full, 18));
+        return n === 1 ? (
+          <points key={n} geometry={cloudGeo} scale={Math.max(0.12, R / 1.1)}>
+            <pointsMaterial color={color} size={0.04} transparent opacity={0.7} depthWrite={false} blending={THREE.AdditiveBlending} />
+          </points>
+        ) : (
+          <points key={n} geometry={shellGeoFor(c)} scale={R} rotation={[n * 0.7, n * 1.3, 0]}>
+            <pointsMaterial
+              color={n === last ? color : "#9fd8ff"}
+              size={n === last ? 0.05 : 0.035}
+              transparent
+              opacity={op}
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
+            />
+          </points>
+        );
+      })}
+    </>
   );
 }
 
@@ -195,22 +352,13 @@ function ParticleView({
     >
       {atom ? (
         <>
-          <NucleonCluster nucleons={nucleonsOf(d.nucleus!)} scale={0.75} />
+          <NucleonCluster nucleons={nucleonsOf(d.nucleus!)} radius={atomNucleusRadius(d.a ?? 1)} />
           <group
             ref={(g) => {
               if (g && data.current) data.current.inner = g;
             }}
           >
-            <points geometry={cloudGeo}>
-              <pointsMaterial
-                color={d.lepton === "e+" ? "#ff7ad9" : "#7cf9ff"}
-                size={0.055}
-                transparent
-                opacity={0.75}
-                depthWrite={false}
-                blending={THREE.AdditiveBlending}
-              />
-            </points>
+            <ElectronShells z={d.z ?? 1} k={d.k ?? 1} r={r} color={d.lepton === "e+" ? "#ff7ad9" : "#7cf9ff"} />
           </group>
           <mesh geometry={lowSphereGeo} scale={r}>
             <meshBasicMaterial color={color} transparent opacity={0.05} depthWrite={false} />
@@ -222,7 +370,7 @@ function ParticleView({
             if (g && data.current) data.current.inner = g;
           }}
         >
-          <NucleonCluster nucleons={d.nucleons!} scale={r / 0.55} />
+          <NucleonCluster nucleons={d.nucleons!} radius={d.nucleons!.length <= 3 ? r * 0.87 : r} />
         </group>
       ) : hadron ? (
         <>

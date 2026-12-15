@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useGame } from "@/game/store";
 import { PanelSheet } from "./Panels";
 import { InfoModal } from "./InfoModal";
+import { PeriodicTable } from "./PeriodicTable";
 import { SelectionCard, TabBar, Toasts, ToolBar, TopBar } from "./Hud";
 
 const Scene = dynamic(() => import("./Scene"), { ssr: false });
@@ -83,6 +84,7 @@ export default function Game() {
       </div>
 
       <InfoModal />
+      <PeriodicTable />
       {intro && (
         <Intro
           onClose={() => {

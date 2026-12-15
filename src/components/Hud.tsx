@@ -9,9 +9,19 @@ import {
   fmtCharge,
   fmtMass,
   mesonIdFor,
-  PARTICLES,
+  getDef,
 } from "@/game/particles";
 import { formatClock, formatTemp, isQuark, sim, T_CRITICAL } from "@/game/sim";
+import {
+  coulombBarrierT,
+  formatHalfLife,
+  halfLife,
+  ionId,
+  ionizationMeV,
+  isotope,
+  parseKind,
+  separationThreshold,
+} from "@/game/elements";
 import { Panel, SPEEDS, Tool, useGame } from "@/game/store";
 
 export function Btn({
@@ -161,8 +171,10 @@ export function TabBar() {
   const panel = useGame((s) => s.panel);
   const togglePanel = useGame((s) => s.togglePanel);
   const invCount = useGame((s) => Object.values(s.inventory).reduce((a, b) => a + b, 0));
+  const openTable = useGame((s) => s.openTable);
+  const nEls = useGame((s) => Object.keys(s.elements).length);
   return (
-    <nav className="pointer-events-auto grid grid-cols-5 gap-1 rounded-2xl bg-slate-950/80 p-1 ring-1 ring-white/10 backdrop-blur">
+    <nav className="pointer-events-auto grid grid-cols-6 gap-1 rounded-2xl bg-slate-950/80 p-1 ring-1 ring-white/10 backdrop-blur">
       {TABS.map((t) => (
         <button
           key={t.id}
@@ -179,6 +191,15 @@ export function TabBar() {
           )}
         </button>
       ))}
+      <button
+        type="button"
+        onClick={() => openTable(null)}
+        className="relative flex flex-col items-center rounded-xl py-1.5 text-[10px] font-semibold text-white/80 transition active:scale-95"
+      >
+        <span className="text-lg leading-none">⚛️</span>
+        Tabela
+        <span className="absolute right-0.5 top-0.5 rounded-full bg-cyan-500 px-1 text-[8px] text-slate-950">{nEls}/118</span>
+      </button>
     </nav>
   );
 }
@@ -207,31 +228,43 @@ export function Toasts() {
 }
 
 /** Prevê o que as partículas selecionadas formariam. */
-const NUCLEAR_RECIPES: Record<string, string> = {
-  "n+p": "deut",
-  "n+n+p": "trit",
-  "deut+n": "trit",
-  "n~+p~": "deut~",
-  "n~+n~+p~": "trit~",
-  "deut~+n~": "trit~",
-  "e-+p": "H1",
-  "deut+e-": "H2",
-  "e-+trit": "H3",
-  "e++p~": "H1~",
-  "deut~+e+": "H2~",
-  "e++trit~": "H3~",
-};
+function predictNuclear(kinds: string[]): string | null {
+  const ks = kinds.filter((k) => k !== "g");
+  const parts = ks.map((k) => ({ k, p: parseKind(k) }));
+  const leptons = ks.filter((k) => k === "e-" || k === "e+");
+  if (parts.some((x) => !x.p && x.k !== "e-" && x.k !== "e+")) return null;
+  const nuc = parts.filter((x) => x.p).map((x) => x.p!);
+  if (!nuc.length) return null;
+  const anti = nuc[0].anti;
+  if (nuc.some((x) => x.anti !== anti)) return "Matéria + antimatéria: vão se aniquilar!";
+  const z = nuc.reduce((s, x) => s + x.z, 0);
+  const a = nuc.reduce((s, x) => s + x.a, 0);
+  const k = nuc.reduce((s, x) => s + x.k, 0) + leptons.filter((l) => l === (anti ? "e+" : "e-")).length;
+  if (z === 0) return "Só nêutrons não formam núcleo (o dinêutron não é ligado).";
+  if (!isotope(z, a) && !(z === 1 && a === 1)) {
+    if (z === 2 && a === 2) return "p + p → ²H + e⁺ + ν (fusão próton-próton, ≥ 1,3 keV)";
+    return `Z = ${z}, A = ${a}: esse núcleo não existe (instável demais). Ajuste os nêutrons.`;
+  }
+  const sorted = nuc.filter((x) => x.z > 0).map((x) => x.z).sort((x, y) => y - x);
+  const hardest = sorted.length >= 2 ? coulombBarrierT(sorted[0], sorted[1]) : 0;
+  const ionK = Math.min(k, z);
+  const id = ionId(z, a, ionK, anti);
+  const d = getDef(id);
+  if (!d) return null;
+  const thr = separationThreshold(z, a);
+  const nucleonsMerging = nuc.length >= 2;
+  const parts2: string[] = [];
+  if (nucleonsMerging) parts2.push(`fusão: ${hardest > 0 ? `≥ ${formatTemp(hardest)}` : "sem barreira (nêutron)"} e < ${formatTemp(Math.min(thr, 10))}`);
+  if (ionK > nuc.reduce((s, x) => s + x.k, 0)) parts2.push(`elétrons: < ${formatTemp(ionizationMeV(z, z - ionK))}`);
+  const hl = isotope(z, a) ? halfLife(isotope(z, a)!) : Infinity;
+  return `Forma: ${d.name} (${d.symbol}) · ${parts2.join(" · ")}${isFinite(hl) ? ` · meia-vida ${formatHalfLife(hl)}` : ""}${
+    nuc.length > 2 ? " · junta em etapas, 2 de cada vez" : ""
+  }`;
+}
 
 function predict(kinds: string[]): string | null {
-  const key = kinds.filter((k) => k !== "g").sort().join("+");
-  const nuc = NUCLEAR_RECIPES[key];
-  if (nuc) {
-    const d = PARTICLES[nuc];
-    const atom = !!d.nucleus;
-    return `Forma: ${d.name} (${d.symbol}) · precisa de temperatura abaixo de ${atom ? "13,6 eV" : "2,2 MeV"}${
-      key === "n+n+p" || key === "n~+n~+p~" ? " (primeiro forma o dêuteron, depois o tríton)" : ""
-    }`;
-  }
+  const nuc = predictNuclear(kinds);
+  if (nuc) return nuc;
   const qs = kinds.filter((k) => isQuark(k));
   const hasGlue = kinds.includes("g");
   if (qs.some((k) => k[0] === "t")) return "O quark top decai antes de formar hádrons.";
@@ -239,7 +272,7 @@ function predict(kinds: string[]): string | null {
     const anti = qs.map((k) => k.endsWith("~"));
     if (anti.every((a) => a === anti[0])) {
       const id = baryonIdFor(qs.map((k) => k.replace("~", "")), anti[0]);
-      const d = PARTICLES[id];
+      const d = getDef(id);
       if (d) return `Forma: ${d.name} (${d.symbol})${hasGlue ? "" : " · precisa de um glúon perto"}`;
     }
     return "Misture só quarks OU só antiquarks para um bárion.";
@@ -250,7 +283,7 @@ function predict(kinds: string[]): string | null {
       const q = a.endsWith("~") ? b : a;
       const aq = a.endsWith("~") ? a : b;
       const id = mesonIdFor(q, aq);
-      const d = PARTICLES[id];
+      const d = getDef(id);
       if (q === aq.replace("~", ""))
         return hasGlue ? `Forma: ${d?.name ?? "méson"}` : "Sem glúon: vão se aniquilar em fótons!";
       if (d) return `Forma: ${d.name} (${d.symbol})${hasGlue ? "" : " · precisa de um glúon perto"}`;
@@ -309,7 +342,14 @@ export function SelectionCard() {
           </button>
         </div>
         <div className="mt-2 flex gap-1.5">
-          <Btn className="flex-1" onClick={() => setInfoKind(e.kind)}>
+          <Btn
+            className="flex-1"
+            onClick={() => {
+              const pk = parseKind(e.kind);
+              if (pk && pk.z >= 1 && e.kind !== "p" && e.kind !== "p~") useGame.getState().openTable(pk.z);
+              else setInfoKind(e.kind);
+            }}
+          >
             ℹ️ Detalhes
           </Btn>
           <Btn className="flex-1" onClick={() => storeEntity(e.id)}>
@@ -325,6 +365,20 @@ export function SelectionCard() {
             🗑️ Remover
           </Btn>
         </div>
+        {(() => {
+          const pk = parseKind(e.kind);
+          if (!pk || pk.z < 1) return null;
+          return (
+            <div className="mt-1.5 flex gap-1.5">
+              <Btn className="flex-1 text-xs" onClick={() => sim.neutronBurst(e.id, 1)}>
+                ☢️ +1 nêutron
+              </Btn>
+              <Btn className="flex-1 text-xs" onClick={() => sim.neutronBurst(e.id, 10)}>
+                🌊 Rajada ×10
+              </Btn>
+            </div>
+          );
+        })()}
       </div>
     );
   }
@@ -351,6 +405,18 @@ export function SelectionCard() {
         ))}
       </div>
       {pred && <div className="mt-1.5 text-xs text-cyan-200">{pred}</div>}
+      {ents.length === 2 && ents.every((e) => (parseKind(e.kind)?.z ?? 0) >= 1) && (
+        <Btn
+          className="mt-2 w-full text-xs"
+          onClick={() => {
+            const err = sim.accelerate(ents.map((e) => e.id));
+            if (err) useGame.getState().toast(err);
+            else clearSelection();
+          }}
+        >
+          ⚡ Acelerador de partículas: colidir os dois (ignora a temperatura)
+        </Btn>
+      )}
       <div className="mt-2 flex gap-1.5">
         <Btn
           className="flex-1"

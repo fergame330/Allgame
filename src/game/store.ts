@@ -1,7 +1,8 @@
 "use client";
 
 import { create } from "zustand";
-import { PARTICLES } from "./particles";
+import { def, getDef } from "./particles";
+import { element, NAMES_PT, parseKind } from "./elements";
 import { sim, SimEvent } from "./sim";
 
 export type Tool = "move" | "select" | "pulse" | "pair" | "camera";
@@ -35,10 +36,20 @@ export const MISSIONS: Mission[] = [
   { id: "higgs0", title: "Desligar o campo de Higgs", hint: "Zere o Higgs na aba Campos e veja o que muda." },
   { id: "form-deut", title: "Formar deutério (núcleo)", hint: "Próton + nêutron encostados, abaixo de 2,2 MeV (atalho 'Núcleos' na aba Campos)." },
   { id: "form-trit", title: "Formar trítio (núcleo)", hint: "Dêuteron + nêutron, abaixo de 2,2 MeV." },
+  { id: "form-He4", title: "Formar hélio-4", hint: "²H + ²H ou ²H + ³H (fusão D-T) na era dos núcleos (~1 MeV)." },
   { id: "form-H", title: "Formar um átomo de hidrogênio", hint: "Próton + elétron abaixo de 13,6 eV (atalho 'Átomos'). O elétron vira nuvem!" },
   { id: "form-HD", title: "Formar átomos de deutério e trítio", hint: "Dêuteron ou tríton + elétron, abaixo de 13,6 eV." },
   { id: "form-antiH", title: "Criar anti-hidrogênio", hint: "Antipróton + pósitron, abaixo de 13,6 eV. Como no CERN!" },
   { id: "decay-t", title: "Ver o trítio decair", hint: "Meia-vida de 12,32 anos: use os botões +1 ano / +10 anos na aba Tempo." },
+  { id: "form-C12", title: "Processo triplo-alfa: carbono-12", hint: "⁴He + ⁴He → ⁸Be (vive pouquíssimo!) e mais um ⁴He → ¹²C. Faça com 3 alfas juntas, ≥ 7 keV." },
+  { id: "form-O16", title: "Formar oxigênio-16", hint: "¹²C + ⁴He (captura alfa)." },
+  { id: "form-Fe56", title: "Chegar ao ferro-56", hint: "O núcleo mais 'econômico': fusões param aqui. Use capturas alfa/nêutron e decaimentos." },
+  { id: "alpha", title: "Ver um decaimento alfa", hint: "Núcleos pesados (Po, Ra, U...) emitem ⁴He." },
+  { id: "fission", title: "Ver uma fissão espontânea", hint: "Núcleos muito pesados (Cf, Fm...) se partem em dois." },
+  { id: "synthetic", title: "Criar um elemento sintético (Z > 92)", hint: "Rajada de nêutrons no urânio ou o acelerador (⚡) com dois núcleos." },
+  { id: "elements-10", title: "Descobrir 10 elementos", hint: "Veja a Tabela Periódica para dicas de cada um." },
+  { id: "elements-50", title: "Descobrir 50 elementos", hint: "Processo s: capture nêutrons e avance o tempo para os β⁻." },
+  { id: "elements-118", title: "Completar a tabela periódica", hint: "Todos os 118!" },
 ];
 
 interface GameStore {
@@ -54,6 +65,12 @@ interface GameStore {
   pairKind: string;
   /** hádrons/partículas descobertos (formados) */
   unlocked: string[];
+  /** elementos descobertos: Z → números de massa formados */
+  elements: Record<number, number[]>;
+  /** Z dos elementos que já formaram átomo neutro */
+  neutralAtoms: number[];
+  tableOpen: boolean;
+  tableZ: number | null;
   inventory: Record<string, number>;
   missions: string[];
   toasts: Toast[];
@@ -78,6 +95,9 @@ interface GameStore {
   setParam: <K extends keyof typeof sim.params>(k: K, v: number) => void;
   store: (id: number) => void;
   place: (kind: string) => void;
+  openTable: (z?: number | null) => void;
+  closeTable: () => void;
+  discover: (kind: string) => void;
   toast: (text: string, kind?: string, highlight?: boolean) => void;
   dismissToast: (id: number) => void;
   completeMission: (id: string) => void;
@@ -103,6 +123,10 @@ export const useGame = create<GameStore>((set, get) => ({
   showTubes: true,
   pairKind: "u",
   unlocked: [],
+  elements: {},
+  neutralAtoms: [],
+  tableOpen: false,
+  tableZ: null,
   inventory: {},
   missions: [],
   toasts: [],
@@ -143,7 +167,7 @@ export const useGame = create<GameStore>((set, get) => ({
       inventory: { ...s.inventory, [e.kind]: (s.inventory[e.kind] ?? 0) + 1 },
       selected: s.selected.filter((x) => x !== id),
     }));
-    get().toast(`📦 ${PARTICLES[e.kind].name} guardado no inventário`);
+    get().toast(`📦 ${def(e.kind).name} guardado no inventário`);
     get().save();
   },
   place: (kind) => {
@@ -155,6 +179,42 @@ export const useGame = create<GameStore>((set, get) => ({
     if (next[kind] <= 0) delete next[kind];
     set({ inventory: next });
     get().save();
+  },
+  openTable: (z = null) => set({ tableOpen: true, tableZ: z }),
+  closeTable: () => set({ tableOpen: false }),
+  discover: (kind) => {
+    const pk = parseKind(kind);
+    if (!pk || pk.z < 1 || pk.anti) return;
+    const s = get();
+    const known = s.elements[pk.z];
+    const els = { ...s.elements };
+    let changed = false;
+    if (!known) {
+      els[pk.z] = [pk.a];
+      changed = true;
+      get().toast(`🧪 Novo elemento: ${NAMES_PT[pk.z]} (${element(pk.z)?.s}, Z = ${pk.z})! Veja na Tabela Periódica.`, kind, true);
+    } else if (!known.includes(pk.a)) {
+      els[pk.z] = [...known, pk.a].sort((x, y) => x - y);
+      changed = true;
+      get().toast(`🔓 Novo isótopo: ${NAMES_PT[pk.z]}-${pk.a}`, kind);
+    }
+    if (changed) {
+      set({ elements: els });
+      const n = Object.keys(els).length;
+      if (n >= 10) get().completeMission("elements-10");
+      if (n >= 50) get().completeMission("elements-50");
+      if (n >= 118) get().completeMission("elements-118");
+      if (pk.z > 92) get().completeMission("synthetic");
+    }
+    if (pk.k === pk.z && !s.neutralAtoms.includes(pk.z)) set({ neutralAtoms: [...get().neutralAtoms, pk.z] });
+    if (pk.z === 1 && pk.a === 2) get().completeMission("form-deut");
+    if (pk.z === 1 && pk.a === 3) get().completeMission("form-trit");
+    if (pk.z === 2 && pk.a === 4) get().completeMission("form-He4");
+    if (pk.z === 6 && pk.a === 12) get().completeMission("form-C12");
+    if (pk.z === 8 && pk.a === 16) get().completeMission("form-O16");
+    if (pk.z === 26 && pk.a === 56) get().completeMission("form-Fe56");
+    if (pk.z === 1 && pk.k === 1 && pk.a === 1) get().completeMission("form-H");
+    if (pk.z === 1 && pk.k === 1 && pk.a > 1) get().completeMission("form-HD");
   },
   toast: (text, kind, highlight) => {
     const t = { id: toastId++, text, kind, highlight };
@@ -169,35 +229,41 @@ export const useGame = create<GameStore>((set, get) => ({
     if (m) get().toast(`🏆 Missão concluída: ${m.title}`, undefined, true);
   },
   handleEvents: (events) => {
-    const s = get();
     for (const ev of events) {
       if (ev.type === "formed" && ev.kind) {
         const k = ev.kind;
-        if (!s.unlocked.includes(k) && !get().unlocked.includes(k)) {
+        const d = getDef(k);
+        if (!d) continue;
+        const generic = !!parseKind(k) && k !== "n" && k !== "n~";
+        if (k === "Z1A1e1~") get().completeMission("form-antiH");
+        if (generic) {
+          if (k !== "p" && k !== "p~") get().discover(k);
+          if (k === "p") get().discover("p");
+          if (!ev.quiet && ev.text) get().toast(ev.text, k);
+          if (k !== "p" && k !== "p~") continue;
+        }
+        if (!get().unlocked.includes(k)) {
           set((st) => ({ unlocked: [...st.unlocked, k] }));
-          get().toast(`🔓 Nova descoberta: ${PARTICLES[k].name}!`, k, true);
-        } else {
+          get().toast(`🔓 Nova descoberta: ${d.name}!`, k, true);
+        } else if (!ev.quiet && ev.text) {
           get().toast(ev.text, k);
         }
         if (k === "p") get().completeMission("form-p");
         if (k === "n") get().completeMission("form-n");
         if (k === "p~") get().completeMission("form-p~");
         if (k === "n~") get().completeMission("form-n~");
-        if (PARTICLES[k].category === "meson") get().completeMission("form-meson");
-        if (k === "deut") get().completeMission("form-deut");
-        if (k === "trit") get().completeMission("form-trit");
-        if (k === "H1") get().completeMission("form-H");
-        if (k === "H2" || k === "H3") get().completeMission("form-HD");
-        if (k === "H1~") get().completeMission("form-antiH");
+        if (d.category === "meson") get().completeMission("form-meson");
       } else if (ev.type === "annihilated") {
         get().toast(ev.text, ev.kind);
         get().completeMission("annihilate");
       } else if (ev.type === "melted") {
         get().toast(ev.text, ev.kind);
-        if (ev.kind && PARTICLES[ev.kind]?.quarks) get().completeMission("melt");
+        if (ev.kind && getDef(ev.kind)?.quarks) get().completeMission("melt");
       } else if (ev.type === "decayed") {
         if (ev.kind === "n" || ev.kind === "n~") get().completeMission("decay-n");
-        if (ev.kind === "trit" || ev.kind === "H3" || ev.kind === "trit~" || ev.kind === "H3~") get().completeMission("decay-t");
+        if (ev.kind && /^Z1A3(e1)?~?$/.test(ev.kind)) get().completeMission("decay-t");
+        if (ev.mode === "A") get().completeMission("alpha");
+        if (ev.mode === "SF") get().completeMission("fission");
         get().toast(ev.text, ev.kind);
       } else if (ev.type === "scheduled") {
         if (ev.kind === "pause") set({ paused: true });
@@ -221,6 +287,8 @@ export const useGame = create<GameStore>((set, get) => ({
     sim.checkpoints = [];
     set({
       unlocked: [],
+      elements: {},
+      neutralAtoms: [],
       inventory: {},
       missions: [],
       selected: [],
@@ -239,6 +307,8 @@ export const useGame = create<GameStore>((set, get) => ({
         if (data.sim) sim.importSave(data.sim);
         set({
           unlocked: data.unlocked ?? [],
+          elements: data.elements ?? {},
+          neutralAtoms: data.neutralAtoms ?? [],
           inventory: data.inventory ?? {},
           missions: data.missions ?? [],
           showLabels: data.showLabels ?? true,
@@ -258,6 +328,8 @@ export const useGame = create<GameStore>((set, get) => ({
         JSON.stringify({
           sim: sim.exportSave(),
           unlocked: s.unlocked,
+          elements: s.elements,
+          neutralAtoms: s.neutralAtoms,
           inventory: s.inventory,
           missions: s.missions,
           showLabels: s.showLabels,
