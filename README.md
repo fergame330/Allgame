@@ -23,7 +23,7 @@ npm run lint
 - **Todos os 118 elementos e 3 084 isótopos** (massas, meias-vidas, modos de decaimento e abundâncias reais da NUBASE/mendeleev):
   - fusão de núcleos (barreira de Coulomb com tunelamento), captura de nêutron, próton e alfa; D+D → ⁴He, triplo-alfa → ¹²C;
   - decaimentos β⁻, β⁺, captura eletrônica, α, emissão de p/n, fissão espontânea e decaimento de cluster;
-  - ferramentas nucleares: +1 nêutron, rajada de nêutrons (processo r) e acelerador de íons pesados para os superpesados (ex.: ²⁴⁹Cf + ⁴⁸Ca → ²⁹⁴Og);
+  - ferramentas nucleares: +1 nêutron, rajada de nêutrons (processo r) e acelerador de íons pesados para os superpesados (ex.: ²⁴⁹Cf + ⁴⁸Ca → oganessônio, Z = 118);
   - captura de elétrons até formar átomos neutros, com nuvens por camada (K, L, M…).
 - **Tabela periódica** (botão ⚛️): começa cheia de **?** e revela cada elemento ao ser formado, com configuração eletrônica (diagrama de orbitais e anomalias como Cr, Cu, Pd, Au, Lr), propriedades, origem cósmica, isótopos com meia-vida e receitas de formação. Elementos ainda desconhecidos mostram dicas.
 - **Temperatura em escala logarítmica** (1 eV a 400 MeV) com atalhos por era: plasma (> 155 MeV), hádrons, núcleos (< 2,2 MeV), átomos (< 13,6 eV). Acima de cada limiar as estruturas se desfazem.
