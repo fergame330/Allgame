@@ -33,6 +33,12 @@ export const MISSIONS: Mission[] = [
   { id: "melt", title: "Derreter um hádron", hint: "Suba a temperatura acima de 155 MeV na aba Campos." },
   { id: "decay-n", title: "Ver um nêutron decair", hint: "Nêutrons livres vivem ~15 min. Avance o tempo!" },
   { id: "higgs0", title: "Desligar o campo de Higgs", hint: "Zere o Higgs na aba Campos e veja o que muda." },
+  { id: "form-deut", title: "Formar deutério (núcleo)", hint: "Próton + nêutron encostados, abaixo de 2,2 MeV (atalho 'Núcleos' na aba Campos)." },
+  { id: "form-trit", title: "Formar trítio (núcleo)", hint: "Dêuteron + nêutron, abaixo de 2,2 MeV." },
+  { id: "form-H", title: "Formar um átomo de hidrogênio", hint: "Próton + elétron abaixo de 13,6 eV (atalho 'Átomos'). O elétron vira nuvem!" },
+  { id: "form-HD", title: "Formar átomos de deutério e trítio", hint: "Dêuteron ou tríton + elétron, abaixo de 13,6 eV." },
+  { id: "form-antiH", title: "Criar anti-hidrogênio", hint: "Antipróton + pósitron, abaixo de 13,6 eV. Como no CERN!" },
+  { id: "decay-t", title: "Ver o trítio decair", hint: "Meia-vida de 12,32 anos: use os botões +1 ano / +10 anos na aba Tempo." },
 ];
 
 interface GameStore {
@@ -178,14 +184,20 @@ export const useGame = create<GameStore>((set, get) => ({
         if (k === "p~") get().completeMission("form-p~");
         if (k === "n~") get().completeMission("form-n~");
         if (PARTICLES[k].category === "meson") get().completeMission("form-meson");
+        if (k === "deut") get().completeMission("form-deut");
+        if (k === "trit") get().completeMission("form-trit");
+        if (k === "H1") get().completeMission("form-H");
+        if (k === "H2" || k === "H3") get().completeMission("form-HD");
+        if (k === "H1~") get().completeMission("form-antiH");
       } else if (ev.type === "annihilated") {
         get().toast(ev.text, ev.kind);
         get().completeMission("annihilate");
       } else if (ev.type === "melted") {
         get().toast(ev.text, ev.kind);
-        get().completeMission("melt");
+        if (ev.kind && PARTICLES[ev.kind]?.quarks) get().completeMission("melt");
       } else if (ev.type === "decayed") {
         if (ev.kind === "n" || ev.kind === "n~") get().completeMission("decay-n");
+        if (ev.kind === "trit" || ev.kind === "H3" || ev.kind === "trit~" || ev.kind === "H3~") get().completeMission("decay-t");
         get().toast(ev.text, ev.kind);
       } else if (ev.type === "scheduled") {
         if (ev.kind === "pause") set({ paused: true });

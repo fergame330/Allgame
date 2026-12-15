@@ -10,7 +10,7 @@ import {
   PALETTE_GROUPS,
   PARTICLES,
 } from "@/game/particles";
-import { clockToParts, formatClock, partsToClock, ScheduledAction, sim, T_CRITICAL } from "@/game/sim";
+import { clockToParts, formatClock, formatTemp, partsToClock, ScheduledAction, sim, T_CRITICAL } from "@/game/sim";
 import { FieldView, MISSIONS, useGame } from "@/game/store";
 import { Btn } from "./Hud";
 
@@ -42,6 +42,12 @@ const RECIPES: { id: string; ingredients: string[] }[] = [
   { id: "p~", ingredients: ["u~", "u~", "d~", "g"] },
   { id: "n~", ingredients: ["u~", "d~", "d~", "g"] },
   { id: "pi+", ingredients: ["u", "d~", "g"] },
+  { id: "deut", ingredients: ["p", "n"] },
+  { id: "trit", ingredients: ["p", "n", "n"] },
+  { id: "H1", ingredients: ["p", "e-"] },
+  { id: "H2", ingredients: ["p", "n", "e-"] },
+  { id: "H3", ingredients: ["p", "n", "n", "e-"] },
+  { id: "H1~", ingredients: ["p~", "e+"] },
 ];
 
 function ParticlesPanel() {
@@ -206,21 +212,7 @@ function FieldsPanel() {
       </div>
 
       <div className="rounded-xl bg-white/5 p-2">
-        <Slider
-          label="🌡️ Temperatura do laboratório"
-          value={params.temperature}
-          min={0}
-          max={400}
-          step={5}
-          suffix=" MeV"
-          marker={{ at: T_CRITICAL, label: "confinamento" }}
-          onChange={(x) => setParam("temperature", x)}
-        />
-        <p className="mt-3 text-[11px] text-white/60">
-          {params.temperature > T_CRITICAL
-            ? "🔥 Plasma de quarks e glúons: hádrons derretem e quarks ficam livres."
-            : "❄️ Confinamento: quarks se ligam em hádrons quando há glúons por perto."}
-        </p>
+        <TemperatureControl value={params.temperature} onChange={(x) => setParam("temperature", x)} />
       </div>
 
       <div className="grid grid-cols-2 gap-1.5">
@@ -248,6 +240,79 @@ function FieldsPanel() {
           ♻️ Reiniciar jogo
         </Btn>
       </div>
+    </div>
+  );
+}
+
+const T_MIN_LOG = -6; // 1 eV
+const T_MAX_LOG = Math.log10(400);
+const ERAS: { label: string; T: number; text: string }[] = [
+  { label: "🔥 Plasma", T: 300, text: "Quarks e glúons livres" },
+  { label: "⚛️ Hádrons", T: 110, text: "Quarks se ligam (< 155 MeV)" },
+  { label: "🧲 Núcleos", T: 1, text: "Deutério e trítio (< 2,2 MeV)" },
+  { label: "☁️ Átomos", T: 5e-6, text: "Elétron preso em nuvem (< 13,6 eV)" },
+];
+
+function TemperatureControl({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const pos = ((Math.log10(Math.max(value, 1e-6)) - T_MIN_LOG) / (T_MAX_LOG - T_MIN_LOG)) * 1000;
+  const mark = (T: number) => `${((Math.log10(T) - T_MIN_LOG) / (T_MAX_LOG - T_MIN_LOG)) * 100}%`;
+  const state =
+    value > T_CRITICAL
+      ? "🔥 Plasma de quarks e glúons: hádrons derretem e quarks ficam livres."
+      : value > 2.224
+        ? "⚛️ Confinamento: quarks se ligam em hádrons. Quente demais para núcleos."
+        : value > 13.6e-6
+          ? "🧲 Núcleos estáveis: próton + nêutron formam deutério. Elétrons ainda livres (íons)."
+          : "☁️ Frio o bastante para átomos: o elétron é capturado e vira nuvem de probabilidade.";
+  return (
+    <div>
+      <div className="flex justify-between text-xs">
+        <span className="font-semibold">🌡️ Temperatura do laboratório</span>
+        <span className="font-mono text-cyan-200">{formatTemp(value)}</span>
+      </div>
+      <div className="relative pb-3">
+        <input
+          type="range"
+          min={0}
+          max={1000}
+          step={1}
+          value={Math.round(pos)}
+          onChange={(e) => {
+            const lg = T_MIN_LOG + (Number(e.target.value) / 1000) * (T_MAX_LOG - T_MIN_LOG);
+            onChange(Number(Math.pow(10, lg).toPrecision(3)));
+          }}
+          className="w-full accent-cyan-400"
+        />
+        {[
+          { T: T_CRITICAL, l: "155 MeV" },
+          { T: 2.224, l: "2,2 MeV" },
+          { T: 13.6e-6, l: "13,6 eV" },
+        ].map((m) => (
+          <span
+            key={m.l}
+            className={`pointer-events-none absolute bottom-0 whitespace-nowrap text-[9px] text-orange-300 ${
+              m.T > 100 ? "-translate-x-[85%]" : "-translate-x-1/2"
+            }`}
+            style={{ left: mark(m.T) }}
+          >
+            ▲{m.l}
+          </span>
+        ))}
+      </div>
+      <div className="mt-2 grid grid-cols-4 gap-1">
+        {ERAS.map((e) => (
+          <button
+            key={e.label}
+            type="button"
+            onClick={() => onChange(e.T)}
+            className="rounded-lg bg-white/10 px-1 py-1.5 text-[10px] font-semibold leading-tight active:scale-95"
+            title={e.text}
+          >
+            {e.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] text-white/60">{state}</p>
     </div>
   );
 }
@@ -310,6 +375,9 @@ function TimePanel() {
           <Btn onClick={() => jump(900)}>+15 min</Btn>
           <Btn onClick={() => jump(3600)}>+1 h</Btn>
           <Btn onClick={() => jump(86400)}>+1 dia</Btn>
+          <Btn onClick={() => jump(30 * 86400)}>+1 mês</Btn>
+          <Btn onClick={() => jump(365.25 * 86400)}>+1 ano</Btn>
+          <Btn onClick={() => jump(10 * 365.25 * 86400)}>+10 anos</Btn>
         </div>
       </div>
 
@@ -366,6 +434,8 @@ function TimePanel() {
           {action === "temperature" && (
             <input
               type="number"
+              step="any"
+              title="Temperatura em MeV (ex.: 0.000005 = 5 eV)"
               value={actionValue}
               onChange={(e) => setActionValue(Number(e.target.value))}
               className="w-16 rounded-lg bg-white/10 px-1 text-center font-mono text-xs text-white"
@@ -394,7 +464,7 @@ function TimePanel() {
                 <li key={s.id} className="flex items-center gap-1 rounded-lg bg-black/30 px-2 py-1 text-[11px]">
                   <span className="flex-1">
                     {f.date} {f.time} · {ACTIONS.find((a) => a.id === s.action)?.label}
-                    {s.value !== undefined ? ` (${s.value} MeV)` : ""}
+                    {s.value !== undefined ? ` (${formatTemp(s.value)})` : ""}
                   </span>
                   <button
                     type="button"
@@ -503,7 +573,7 @@ function InventoryPanel() {
   );
 }
 
-const CODEX = ["p", "n", "p~", "n~", "pi+", "pi-", "pi0", "K+", "K-", "K0", "Lambda", "Delta++", "Delta-", "Sigma+", "Sigma-", "Xi0", "Xi-", "Omega-", "Jpsi", "Upsilon"];
+const CODEX = ["p", "n", "p~", "n~", "deut", "trit", "H1", "H2", "H3", "H1~", "He3", "pi+", "pi-", "pi0", "K+", "K-", "K0", "Lambda", "Delta++", "Delta-", "Sigma+", "Sigma-", "Xi0", "Xi-", "Omega-", "Jpsi", "Upsilon"];
 
 function DiscoveriesPanel() {
   const missions = useGame((s) => s.missions);

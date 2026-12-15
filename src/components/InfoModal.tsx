@@ -1,6 +1,7 @@
 "use client";
 
-import { antiId, def, FIELD_INFO, fmtCharge, fmtMass, PARTICLES } from "@/game/particles";
+import { antiId, CATEGORY_NAME, def, FIELD_INFO, fmtCharge, fmtMass, PARTICLES } from "@/game/particles";
+import { formatTemp } from "@/game/sim";
 import { sim } from "@/game/sim";
 import { useGame } from "@/game/store";
 import { Btn } from "./Hud";
@@ -42,7 +43,7 @@ export function InfoModal() {
           </div>
           <div className="flex-1">
             <h2 className="text-lg font-bold leading-tight">{d.name}</h2>
-            <p className="text-xs capitalize text-cyan-300">{d.category}</p>
+            <p className="text-xs text-cyan-300">{CATEGORY_NAME[d.category]}</p>
           </div>
           <button type="button" onClick={close} className="px-2 text-xl text-white/60" aria-label="Fechar">
             ✕
@@ -59,8 +60,13 @@ export function InfoModal() {
           <Row k="Carga de cor" v={d.colored ? (kind === "g" ? "cor + anticor" : "sim (r, g ou b)") : "neutra"} />
           {d.generation && <Row k="Geração" v={`${d.generation}ª`} />}
           {d.quarks && <Row k="Constituintes" v={d.quarks.map((q) => def(q).symbol).join(" ")} />}
+          {d.nucleons && <Row k="Núcleons" v={d.nucleons.map((q) => def(q).symbol).join(" + ")} />}
+          {d.nucleus && <Row k="Composição" v={`${def(d.nucleus).symbol} + nuvem de ${def(d.lepton!).symbol}`} />}
+          {d.binding !== undefined && <Row k="Desfaz-se acima de" v={formatTemp(d.binding)} />}
           <Row k="Vida real" v={d.realLife ?? "estável"} />
-          {d.life !== undefined && <Row k="Vida no jogo" v={`${d.life} s`} />}
+          {d.life !== undefined && (
+            <Row k="Vida no jogo" v={d.life > 86400 * 365 ? `${(d.life / (86400 * 365.25)).toFixed(2)} anos` : `${d.life} s`} />
+          )}
           {d.decay && <Row k="Decai em" v={d.decay.map((k) => def(k).symbol).join(" + ")} />}
           {hasAnti && <Row k="Antipartícula" v={`${def(anti).name} (${def(anti).symbol})`} />}
         </div>

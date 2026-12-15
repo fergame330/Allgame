@@ -11,7 +11,7 @@ import {
   mesonIdFor,
   PARTICLES,
 } from "@/game/particles";
-import { formatClock, isQuark, sim, T_CRITICAL } from "@/game/sim";
+import { formatClock, formatTemp, isQuark, sim, T_CRITICAL } from "@/game/sim";
 import { Panel, SPEEDS, Tool, useGame } from "@/game/store";
 
 export function Btn({
@@ -100,7 +100,7 @@ export function TopBar() {
           temp > T_CRITICAL ? "bg-orange-500/30 text-orange-200" : "bg-sky-500/20 text-sky-200"
         }`}
       >
-        {temp} MeV
+        {formatTemp(temp)}
       </div>
     </div>
   );
@@ -207,7 +207,31 @@ export function Toasts() {
 }
 
 /** Prevê o que as partículas selecionadas formariam. */
+const NUCLEAR_RECIPES: Record<string, string> = {
+  "n+p": "deut",
+  "n+n+p": "trit",
+  "deut+n": "trit",
+  "n~+p~": "deut~",
+  "n~+n~+p~": "trit~",
+  "deut~+n~": "trit~",
+  "e-+p": "H1",
+  "deut+e-": "H2",
+  "e-+trit": "H3",
+  "e++p~": "H1~",
+  "deut~+e+": "H2~",
+  "e++trit~": "H3~",
+};
+
 function predict(kinds: string[]): string | null {
+  const key = kinds.filter((k) => k !== "g").sort().join("+");
+  const nuc = NUCLEAR_RECIPES[key];
+  if (nuc) {
+    const d = PARTICLES[nuc];
+    const atom = !!d.nucleus;
+    return `Forma: ${d.name} (${d.symbol}) · precisa de temperatura abaixo de ${atom ? "13,6 eV" : "2,2 MeV"}${
+      key === "n+n+p" || key === "n~+n~+p~" ? " (primeiro forma o dêuteron, depois o tríton)" : ""
+    }`;
+  }
   const qs = kinds.filter((k) => isQuark(k));
   const hasGlue = kinds.includes("g");
   if (qs.some((k) => k[0] === "t")) return "O quark top decai antes de formar hádrons.";

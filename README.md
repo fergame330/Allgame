@@ -1,7 +1,7 @@
 # Do Quark ao Cosmos · v1.0-alpha
 
 Jogo de laboratório em que você parte das partículas mais fundamentais e vai construindo estruturas cada vez maiores.
-Nesta alpha: **partículas do Modelo Padrão → hádrons** (prótons, nêutrons, antiprótons, antinêutrons, mésons…).
+Nesta alpha: **partículas do Modelo Padrão → hádrons → hidrogênio e seus isótopos** (prótons/íon H⁺, nêutrons, deutério, trítio, átomos com o elétron como nuvem de probabilidade, e as versões de antimatéria).
 
 Feito com Next.js, React, TypeScript, Tailwind, React Three Fiber (3D simples). Pensado primeiro para celular.
 
@@ -19,9 +19,10 @@ npm run lint
 - **17 partículas fundamentais + antipartículas**: 6 quarks, 6 léptons, glúon, fóton, W±, Z, Higgs, com massa, carga, spin, carga de cor, vida real e decaimentos.
 - **Formação de hádrons**: 3 quarks (ou 3 antiquarks) + glúon por perto → bárion (p, n, Δ, Λ, Σ, Ξ, Ω…). Quark + antiquark + glúon → méson (π, K, J/ψ, Υ…).
 - **Campos**: forte (tubos de fluxo de cor), eletromagnético, fraco (decaimentos) e Higgs, com visualização da distorção numa grade 3D e controles de acoplamento.
-- **Temperatura**: acima de 155 MeV os hádrons derretem em plasma de quarks e glúons.
+- **Hidrogênio e isótopos**: próton sozinho = íon H⁺; p + n → dêuteron (²H⁺); dêuteron + n → tríton (³H⁺, meia-vida 12,32 anos → hélio-3). Núcleo + elétron → átomo (¹H, ²H, ³H) com o elétron desenhado como nuvem de probabilidade do orbital 1s. Anti-hidrogênio também.
+- **Temperatura em escala logarítmica** (1 eV a 400 MeV) com atalhos por era: plasma (> 155 MeV), hádrons, núcleos (< 2,2 MeV), átomos (< 13,6 eV). Acima de cada limiar as estruturas se desfazem.
 - **Aniquilação** matéria + antimatéria, **decaimentos** (nêutron livre vive ~15 min de jogo).
-- **Tempo**: pausar, velocidade (0,1x–10x), avançar (+1 s até +1 dia), retroceder para estados salvos, definir data/hora (o relógio começa em 1/1/1 00:00:00), agendar reações e pontos salvos.
+- **Tempo**: pausar, velocidade (0,1x–10x), avançar (+1 s até +10 anos), retroceder para estados salvos, definir data/hora (o relógio começa em 1/1/1 00:00:00), agendar reações e pontos salvos.
 - **Inventário** para guardar partículas, **descobertas** e **missões**. Progresso salvo no aparelho (localStorage).
 
 ## Estrutura

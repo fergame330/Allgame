@@ -13,6 +13,55 @@ const lowSphereGeo = new THREE.SphereGeometry(1, 12, 8);
 const ringGeo = new THREE.TorusGeometry(1, 0.09, 6, 28);
 const thinRingGeo = new THREE.TorusGeometry(1, 0.003, 4, 96);
 
+/** Nuvem de probabilidade do orbital 1s: densidade ∝ r² e^(-2r/a). */
+const CLOUD_N = 520;
+const cloudPos = new Float32Array(CLOUD_N * 3);
+const cloudGeo = new THREE.BufferGeometry();
+cloudGeo.setAttribute("position", new THREE.BufferAttribute(cloudPos, 3));
+function samplePoint(i: number) {
+  // r ~ Gamma(3): soma de 3 exponenciais (a/2 = 0.3)
+  let r = -0.3 * Math.log(Math.random() * Math.random() * Math.random() + 1e-9);
+  if (r > 1.7) r = 1.7 * Math.random();
+  const z = Math.random() * 2 - 1;
+  const t = Math.random() * Math.PI * 2;
+  const s = Math.sqrt(1 - z * z);
+  cloudPos[i * 3] = r * s * Math.cos(t);
+  cloudPos[i * 3 + 1] = r * s * Math.sin(t);
+  cloudPos[i * 3 + 2] = r * z;
+}
+for (let i = 0; i < CLOUD_N; i++) samplePoint(i);
+function resampleCloud(count: number) {
+  for (let k = 0; k < count; k++) samplePoint(Math.floor(Math.random() * CLOUD_N));
+  cloudGeo.attributes.position.needsUpdate = true;
+}
+
+const CLUSTER_OFFSETS: [number, number, number][][] = [
+  [[0, 0, 0]],
+  [[-0.21, 0, 0], [0.21, 0, 0]],
+  [[-0.21, -0.12, 0], [0.21, -0.12, 0], [0, 0.23, 0.05]],
+];
+
+function NucleonCluster({ nucleons, scale = 1 }: { nucleons: string[]; scale?: number }) {
+  const offs = CLUSTER_OFFSETS[Math.min(nucleons.length, 3) - 1];
+  return (
+    <group scale={scale}>
+      {nucleons.map((n, i) => {
+        const c = def(n).color;
+        return (
+          <mesh key={i} geometry={sphereGeo} position={offs[i]} scale={0.25}>
+            <meshStandardMaterial color={c} emissive={c} emissiveIntensity={0.35} roughness={0.4} />
+          </mesh>
+        );
+      })}
+    </group>
+  );
+}
+
+function nucleonsOf(kind: string): string[] {
+  const d = def(kind);
+  return d.nucleons ?? [kind];
+}
+
 /** marca o último toque numa partícula, para o fundo ignorar o clique */
 let lastParticleTouch = 0;
 function markTouch() {
@@ -64,6 +113,8 @@ function ParticleView({
   const plane = useMemo(() => new THREE.Plane(), []);
   const anti = d.category.startsWith("anti") || kind.endsWith("~");
   const hadron = !!d.quarks;
+  const nucleus = !!d.nucleons;
+  const atom = !!d.nucleus;
   const isQ = d.category === "quark" || d.category === "antiquark";
   const r = d.radius;
 
@@ -142,7 +193,38 @@ function ParticleView({
       onPointerCancel={onUp}
       onClick={(e) => e.stopPropagation()}
     >
-      {hadron ? (
+      {atom ? (
+        <>
+          <NucleonCluster nucleons={nucleonsOf(d.nucleus!)} scale={0.75} />
+          <group
+            ref={(g) => {
+              if (g && data.current) data.current.inner = g;
+            }}
+          >
+            <points geometry={cloudGeo}>
+              <pointsMaterial
+                color={d.lepton === "e+" ? "#ff7ad9" : "#7cf9ff"}
+                size={0.055}
+                transparent
+                opacity={0.75}
+                depthWrite={false}
+                blending={THREE.AdditiveBlending}
+              />
+            </points>
+          </group>
+          <mesh geometry={lowSphereGeo} scale={r}>
+            <meshBasicMaterial color={color} transparent opacity={0.05} depthWrite={false} />
+          </mesh>
+        </>
+      ) : nucleus ? (
+        <group
+          ref={(g) => {
+            if (g && data.current) data.current.inner = g;
+          }}
+        >
+          <NucleonCluster nucleons={d.nucleons!} scale={r / 0.55} />
+        </group>
+      ) : hadron ? (
         <>
           <mesh geometry={sphereGeo} scale={r}>
             <meshStandardMaterial
@@ -234,6 +316,7 @@ function Particles() {
 
   useFrame((state) => {
     const t = state.clock.elapsedTime;
+    resampleCloud(40);
     for (const e of sim.entities) {
       const v = views.current.get(e.id);
       if (!v) continue;
@@ -431,7 +514,7 @@ function updateLabels(camera: THREE.Camera, w: number, h: number, show: boolean)
         el = document.createElement("span");
         el.className = "absolute left-0 top-0 whitespace-nowrap text-[11px] font-semibold leading-none text-white/90";
         el.style.textShadow = "0 0 4px #000, 0 0 2px #000";
-        el.textContent = d.symbol;
+        el.textContent = d.label ?? d.symbol;
         el.dataset.id = String(e.id);
         layer.appendChild(el);
         labelEls.set(e.id, el);
